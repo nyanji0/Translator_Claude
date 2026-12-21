@@ -1,0 +1,1 @@
+- [chunk-upgrade](Dev_Log/chunk_upgrade.md) — Implement a robust chunk-based translation system with checkpointing and individual chunk control.

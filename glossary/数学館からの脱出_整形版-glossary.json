@@ -1,0 +1,528 @@
+{
+  "schema_version": 1,
+  "series_name": "数学館からの脱出_整形版",
+  "glossary": [
+    {
+      "source": "数学館からの脱出",
+      "target": "수학관에서의 탈출",
+      "aliases": [
+        "Escape From The Mathematics House"
+      ],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "시나리오 제목",
+      "translation_note": "시나리오 제목에 해당하는 고유명"
+    },
+    {
+      "source": "超銀河商店",
+      "target": "초은하상점",
+      "aliases": [
+        "에이치에이치에이치"
+      ],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "organization",
+      "context": "시나리오 제목",
+      "translation_note": "시나리오 제목에 해당하는 고유명"
+    },
+    {
+      "source": "にょんぱ",
+      "target": "뇬파(본 시나리오 라이터)",
+      "aliases": [],
+      "confidence": "high",
+      "status": "approved",
+      "category": "organization",
+      "context": "시나리오 제목",
+      "translation_note": "일본어 이름의 음역"
+    },
+    {
+      "source": "CoC",
+      "target": "코크",
+      "aliases": [
+        "Call of Cthulhu"
+      ],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "시나리오에 언급된 약어",
+      "translation_note": "Call of Cthulhu의 약어"
+    },
+    {
+      "source": "KP",
+      "target": "KP",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "시나리오에 언급된 약어",
+      "translation_note": "기본적으로 그대로 사용"
+    },
+    {
+      "source": "SAN",
+      "target": "SAN",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "시나리오에 언급된 약어",
+      "translation_note": "기본적으로 그대로 사용"
+    },
+    {
+      "source": "HP",
+      "target": "HP",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "시나리오에 언급된 약어",
+      "translation_note": "기본적으로 그대로 사용"
+    },
+    {
+      "source": "タライ",
+      "target": "타라이",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "시나리오 내 아이템",
+      "translation_note": "일본어 이름의 음역"
+    },
+    {
+      "source": "バーカ",
+      "target": "바보",
+      "aliases": [],
+      "confidence": "high",
+      "status": "approved",
+      "category": "item",
+      "context": "타라이에 적힌 문구",
+      "translation_note": "일본어 이름의 음역"
+    },
+    {
+      "source": "銀の鍵",
+      "target": "은의 열쇠",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "시나리오 내 아이템",
+      "translation_note": "일본어 이름의 음역"
+    },
+    {
+      "source": "門の創造",
+      "target": "문의 창조",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "시나리오 내 아이템",
+      "translation_note": "일본어 이름의 음역"
+    },
+    {
+      "source": "応急手当",
+      "target": "응급처치",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "시나리오 내 스킬",
+      "translation_note": "일본어 이름의 번역"
+    },
+    {
+      "source": "精神分析",
+      "target": "정신분석",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "시나리오 내 스킬",
+      "translation_note": "일본어 이름의 번역"
+    },
+    {
+      "source": "目星",
+      "target": "목성",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "시나리오 내 스킬",
+      "translation_note": "일본어 이름의 번역"
+    },
+    {
+      "source": "図書館",
+      "target": "도서관",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "시나리오 내 스킬",
+      "translation_note": "일본어 이름의 번역"
+    },
+    {
+      "source": "クローズド",
+      "target": "클로즈드",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "시나리오 내 장소",
+      "translation_note": "일본어 이름의 음역"
+    },
+    {
+      "source": "発狂処理",
+      "target": "발광 처리",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "発狂処理はルルブ記載の発狂表でも良い",
+      "translation_note": "정신 이상 상태 처리"
+    },
+    {
+      "source": "ルルブ",
+      "target": "룰루브",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "proposed",
+      "category": "other",
+      "context": "ルルブ記載の発狂表",
+      "translation_note": "규칙 또는 표"
+    },
+    {
+      "source": "発狂表",
+      "target": "발광 표",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "発狂表でも良い",
+      "translation_note": "정신 이상 상태 표"
+    },
+    {
+      "source": "ギャグ用の発狂表",
+      "target": "개그용 발광 표",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "ギャグ用の発狂表を使ってもよい",
+      "translation_note": "개그용 정신 이상 상태 표"
+    },
+    {
+      "source": "中二病",
+      "target": "중이병",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "中二病　痛々しい台詞を言ってしまう",
+      "translation_note": "중학생 2학년 병"
+    },
+    {
+      "source": "芸人魂",
+      "target": "연예인 영혼",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "芸人魂　一発ギャグを披露する",
+      "translation_note": "연예인의 영혼"
+    },
+    {
+      "source": "喉自慢",
+      "target": "목소리 자랑",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "喉自慢　台詞が歌になる",
+      "translation_note": "목소리 자랑"
+    },
+    {
+      "source": "自白剤",
+      "target": "자백제",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "自白剤　恥ずかしい秘密を話す",
+      "translation_note": "자백 약물"
+    },
+    {
+      "source": "物真似",
+      "target": "흉내내기",
+      "aliases": [],
+      "confidence": "high",
+      "status": "approved",
+      "category": "skill",
+      "context": "物真似　物真似を披露する",
+      "translation_note": "물건 모방"
+    },
+    {
+      "source": "物ボケ",
+      "target": "즉흥 개그",
+      "aliases": [],
+      "confidence": "high",
+      "status": "approved",
+      "category": "skill",
+      "context": "物ボケ　所持品を使ってボケる",
+      "translation_note": "물건으로 농담"
+    },
+    {
+      "source": "バブみ",
+      "target": "(연하 여성에게)느끼는 모성애",
+      "aliases": [],
+      "confidence": "high",
+      "status": "approved",
+      "category": "skill",
+      "context": "バブみ　思考が赤ちゃんになる",
+      "translation_note": "아기처럼 생각"
+    },
+    {
+      "source": "実況者",
+      "target": "실황자",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "実況者　プレイ実況を始める",
+      "translation_note": "실시간 방송"
+    },
+    {
+      "source": "自己愛",
+      "target": "자기애",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "自己愛　ナルシスト発言を始める",
+      "translation_note": "자기애 발언"
+    },
+    {
+      "source": "超兄貴",
+      "target": "초형님",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "超兄貴　ポージングを披露してしまう",
+      "translation_note": "형님의 자세"
+    },
+    {
+      "source": "白い部屋",
+      "target": "흰 방",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "部屋①　白い部屋",
+      "translation_note": "첫 번째 방"
+    },
+    {
+      "source": "緑の部屋",
+      "target": "초록 방",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "部屋②　緑の部屋",
+      "translation_note": "두 번째 방"
+    },
+    {
+      "source": "青い部屋",
+      "target": "파란 방",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "部屋③　青い部屋",
+      "translation_note": "세 번째 방"
+    },
+    {
+      "source": "正気度ロール",
+      "target": "정신력 롤",
+      "aliases": [],
+      "confidence": "high",
+      "status": "approved",
+      "category": "other",
+      "context": "正気度ロール0/1",
+      "translation_note": "정신 상태 점수"
+    },
+    {
+      "source": "白い鍵",
+      "target": "흰 열쇠",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "「白い鍵」が手に入る",
+      "translation_note": "첫 번째 열쇠"
+    },
+    {
+      "source": "緑の鍵",
+      "target": "초록 열쇠",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "「緑の鍵」が手に入る",
+      "translation_note": "두 번째 열쇠"
+    },
+    {
+      "source": "白い道路",
+      "target": "흰 길",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "白い道路の上は真っすぐ下か",
+      "translation_note": "흰색 길"
+    },
+    {
+      "source": "茶色い地面",
+      "target": "갈색 바닥",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "茶色い地面の上は好きな方向に移動できます",
+      "translation_note": "갈색 지면"
+    },
+    {
+      "source": "一筆書き",
+      "target": "일필화",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "skill",
+      "context": "一筆書きでこのような図を描いてください",
+      "translation_note": "한 번에 그릴 수 있는"
+    },
+    {
+      "source": "青い鍵",
+      "target": "파란 열쇠",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "「青い鍵」が手に入る",
+      "translation_note": "일반적인 번역"
+    },
+    {
+      "source": "赤い鍵",
+      "target": "빨간 열쇠",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "item",
+      "context": "「赤い鍵」が手に入る",
+      "translation_note": "일반적인 번역"
+    },
+    {
+      "source": "黒い部屋",
+      "target": "검은 방",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "place",
+      "context": "部屋⑤　黒い部屋",
+      "translation_note": "일반적인 번역"
+    },
+    {
+      "source": "真のギミック",
+      "target": "진정한 기믹",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "proposed",
+      "category": "other",
+      "context": "真のギミック",
+      "translation_note": "기믹은 게임 용어로 사용"
+    },
+    {
+      "source": "ダイスシンボル",
+      "target": "주사위 심볼",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "proposed",
+      "category": "item",
+      "context": "ダイスシンボルや石のイラストを５個出して手助けしてください。",
+      "translation_note": "일반적인 번역"
+    },
+    {
+      "source": "方眼紙",
+      "target": "방눈종이",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "proposed",
+      "category": "item",
+      "context": "碁盤の目や方眼紙のような正方形のマス目があります",
+      "translation_note": "일반적인 번역"
+    },
+    {
+      "source": "角ｘ",
+      "target": "각 x",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "角ｘ+角ｙは何度でしょう？",
+      "translation_note": "기하학 용어 사용"
+    },
+    {
+      "source": "角ｙ",
+      "target": "각 y",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "other",
+      "context": "角ｘ+角ｙは何度でしょう？",
+      "translation_note": "기하학 용어 사용"
+    },
+    {
+      "source": "西谷太郎",
+      "target": "니시타니 타로",
+      "aliases": [],
+      "confidence": "high",
+      "status": "proposed",
+      "category": "person",
+      "context": "수학관의 주인 이름",
+      "translation_note": "한글 표기법에 따라 변환"
+    },
+    {
+      "source": "黒い鍵",
+      "target": "검은 열쇠",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "proposed",
+      "category": "item",
+      "context": "문제 해결 후 얻는 아이템",
+      "translation_note": "직역 기반 번역"
+    },
+    {
+      "source": "クリア報酬",
+      "target": "클리어 보상",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "proposed",
+      "category": "other",
+      "context": "성공 시 얻는 보상",
+      "translation_note": "직역 기반 번역"
+    },
+    {
+      "source": "奥付",
+      "target": "오쿠즈케(발행정보)",
+      "aliases": [],
+      "confidence": "medium",
+      "status": "approved",
+      "category": "other",
+      "context": "시나리오의 끝부분에 등장",
+      "translation_note": "직역 기반 번역"
+    }
+  ],
+  "needs_review": [],
+  "metadata": {
+    "source_document": "G:\\티알\\0. 준비중\\수학관에서 탈출\\数学館からの脱出-無料配布\\数学館からの脱出-無料配布\\数学館からの脱出_整形版.pdf",
+    "source_sha256": "c78cf2b067e382b42d9b91fe2a2dfeed6bc633324a9e01483ad8db991e20bf35",
+    "extraction_model": "qwen3:14b"
+  }
+}
