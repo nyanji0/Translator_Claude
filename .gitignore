@@ -1,0 +1,38 @@
+# 로그
+*.log
+error_log*.txt
+Trans_Logs/
+Dev_Log/
+
+# 출력·임시
+outputs/
+tmp/
+temp_uploads/
+scratchpad/
+tested/
+테스트용 자료/
+
+# 백업
+maintenance/
+legacy/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 설정·개인 파일
+ui_settings.json
+.env
+
+# 기타
+%SystemDrive%/
+patch.js
+
+.venv-layout/
+.claude/
+data/input/
+MEMORY.md
+glossary/*.json
+!glossary/coc_translation_glossary.json

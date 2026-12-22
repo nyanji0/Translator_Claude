@@ -1,0 +1,15 @@
+docling
+ollama
+python-docx
+streamlit
+pytest
+pydantic
+requests
+md4c
+pymupdf>=1.26.5,<1.27
+customtkinter
+markdown
+playwright
+nest_asyncio
+
+tkinterdnd2==0.4.3
