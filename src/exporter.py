@@ -1454,6 +1454,9 @@ class SpatialExporter:
                              and el.metadata.get('target_language','ko')=='ko'
                              and not any(el.metadata.get(k) for k in ('image_overlay',
                                          'separate_cell','protected_lines','review_reasons')) and len(styles)<=1)
+                    if prose and el.metadata.get('hanging_indent') and not el.metadata.get('paragraph_chunk_index'):
+                        indent = el.metadata['hanging_indent']
+                        css += f'div {{padding-left:{indent}pt;text-indent:-{indent}pt;}}'
                     if prose and not el.metadata.get('preserve_line_breaks'):
                         body = ''.join('<div>'+html.escape(' '.join(p.splitlines()))+'</div>' for p in paragraphs)
                     if table_rect is not None:

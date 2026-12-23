@@ -300,3 +300,134 @@ def test_wide_stat_row_does_not_absorb_heading():
     a.content="STR10 CON10 DEX10 SIZ10 HP10"
     b.content="《攻撃方法》"
     assert len(group([a,b]))==2
+
+
+def parse_lines(path, lines, image=False):
+    with fitz.open() as doc:
+        page = doc.new_page(width=380, height=400)
+        if image:
+            pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 150, 60), False)
+            pix.clear_with(110)
+            page.insert_image((30, 110, 180, 170), pixmap=pix)
+        for x, y, text in lines:
+            page.insert_text((x, y), text, fontname="japan", fontsize=10)
+        doc.save(path)
+    return [e for e in DocParser().parse_to_elements(str(path), extract_images=False)
+            if e.element_type==ElementType.TEXT]
+
+
+@pytest.mark.parametrize("opening,closing", [("「","」"),("『","』")])
+def test_open_dialogue_and_new_speaker(tmp_path,opening,closing):
+    first = f"太郎{opening}森へ行こう。"
+    second = f"道はまだ明るい。{closing}"
+    a,b,c=parse_lines(tmp_path/"voice.pdf",[(30,70,first),(30,90,second),
+        (30,110,"花子「私も行く。」"),(30,130,"「待って。」")])
+    assert a.content==first+second
+    assert a.metadata["prose_layout"] and a.metadata["joint_paragraph_layout"]
+    assert b.content.startswith("花子") and c.content.startswith("「")
+
+
+@pytest.mark.parametrize("indent",[0,10])
+def test_list_layout_and_marker(tmp_path,indent):
+    source=tmp_path/"list.pdf"
+    a,b=parse_lines(source,[(30,70,"・森へ行きます。"),(30+indent,90,"道はまだ明るいです。"),
+        (30+indent,110,"次の場所へ進みます。"),(30,130,"・次の項目です。")])
+    assert a.content=="・森へ行きます。道はまだ明るいです。次の場所へ進みます。"
+    assert a.metadata["prose_layout"] and a.metadata["source_line_count"]==3
+    assert b.content=="・次の項目です。"
+    exporter=SpatialExporter()
+    translated=[replace(a,content="• 숲에 갑니다. 길은 아직 밝습니다. 다음 장소로 이동합니다.",
+                        translation_status="translated"),replace(b,translation_status="translated")]
+    exporter.export_from_spatial_elements(translated,tmp_path/"out.pdf",source_pdf=source)
+    row,=exporter.last_report["regions"]
+    assert row["preferred_floor"]==9
+    assert row["fontsize"]>=9 or any(w["code"]=="below_preferred" for w in exporter.last_report["warnings"])
+    with fitz.open(tmp_path/"out.pdf") as doc:
+        lines=[line for block in doc[0].get_text("dict")["blocks"] for line in block.get("lines",[])
+               if line["bbox"][1]<115]
+        assert lines[0]["spans"][0]["text"].startswith("•")
+        assert lines[1]["bbox"][0]-lines[0]["bbox"][0]==pytest.approx(indent*row["scale"],abs=.5)
+
+
+def test_label_description(tmp_path):
+    a,b=parse_lines(tmp_path/"label.pdf",[(30,70,"注意：森へ行きます。"),(30,90,"道はまだ明るいです。"),
+                                         (30,110,"補足：夜は危険です。")])
+    assert a.content=="注意：森へ行きます。道はまだ明るいです。"
+    assert a.metadata["prose_layout"] and a.metadata["paragraph_grouping_reason"]=="label_continuation"
+    assert b.content.startswith("補足")
+
+
+def test_native_page_roles(tmp_path):
+    els=parse_lines(tmp_path/"margin.pdf",[(30,20,"森の記録です。"),(30,45,"森の奥には古い家が一軒あります。"),
+        (30,187,"森に残る古い家"),(30,207,"家の周囲には古い木が並んでいます。"),
+        (30,350,"静かな道を歩いて森に向かいます。"),(30,380,"記録の続き"),(300,380,"12")],image=True)
+    roles={e.content:e.metadata["role"] for e in els}
+    assert roles["森の記録です。"]=="header"
+    assert roles["記録の続き"]=="footer"
+    assert roles["12"]=="page_number"
+    assert roles["森に残る古い家"]=="caption"
+
+
+def test_repeated_fields_and_colon_prose(tmp_path):
+    values=["名前：太郎","職業：探偵","年齢：30"]
+    els=parse_lines(tmp_path/"fields.pdf",[(30,70+i*20,t) for i,t in enumerate(values)]+[
+        (30,160,"この場所は静かです：風の音だけが聞こえます。"),
+        (30,180,"次の道を進んで森に向かいます。")])
+    assert [e.content for e in els[:3]]==values
+    assert all(e.metadata["paragraph_boundary_reason"]=="repeated_label_value" for e in els[:3])
+    assert els[3].metadata["prose_layout"] and els[3].metadata["source_line_count"]==2
+
+
+def test_single_sentence_5000_bounded_requests(tmp_path):
+    engine=TranslationEngine(ollama_model="translategemma:12b",auto_glossary=False,glossary_dir=tmp_path/"g")
+    text="道"*1198+"1D6"+"森"*1197+"場合は"+"川"*2598+"。"
+    assert len(text)==5000
+    e,=group(rows(1))
+    e=replace(e,content=text,source_content=text)
+    sources=[]
+    def respond(prompt,**kwargs):
+        piece=prompt.rsplit("\n\n\n",1)[1]
+        sources.append(piece)
+        return ("1D6" if "1D6" in piece else "")+("조건은 " if "場合は" in piece else "")+"가나다라마바"[len(sources)-1]*len(piece)
+    engine.translator.translate=Mock(side_effect=respond)
+    result=engine._translate_batch([e],"")[e.element_id]
+    assert "".join(sources)==text and max(map(len,sources))<=1200
+    assert result.count("1D6")==result.count("조건은")==1
+    assert [part[0] for part in result.replace("1D6","").replace("조건은 ","").split()]==list("가나다라마바"[:len(sources)])
+    for i,call in enumerate(engine.translator.translate.call_args_list):
+        instructions=call.args[0].split("\n\n\n")[0]
+        if i:
+            assert sources[i-1][-300:] in instructions
+        if i+1<len(sources):
+            assert sources[i+1][:300] in instructions
+
+
+def test_clause_split_respects_terms_and_commas():
+    from src.pdf_paragraphs import bounded_clauses
+    text="山"*900+"、"+"道"*1197+"長い固有名詞"+"川"*600
+    parts=bounded_clauses(text,["長い固有名詞"])
+    assert parts[0].endswith("、") and parts[-1].startswith("長い固有名詞")
+    assert "".join(parts)==text and max(map(len,parts))<=1200
+
+
+@pytest.mark.parametrize("length",[1200,5000])
+def test_unpunctuated_request_count(tmp_path,length):
+    engine=TranslationEngine(ollama_model="translategemma:12b",auto_glossary=False,glossary_dir=tmp_path/"g")
+    e,=group(rows(1))
+    e=replace(e,content="山"*length,source_content="山"*length)
+    engine.translator.translate=Mock(side_effect=lambda prompt,**kw:"산"*len(prompt.rsplit("\n\n\n",1)[1]))
+    translated=engine._translate_batch([e],"")[e.element_id]
+    assert translated.replace(" ","")=="산"*length
+    assert engine.translator.translate.call_count==(length+1199)//1200
+
+
+def test_clause_limit_recovery_keeps_context(tmp_path):
+    engine=TranslationEngine(ollama_model="translategemma:12b",auto_glossary=False,glossary_dir=tmp_path/"g")
+    e,=group(rows(1))
+    source="山"*199+"、"+"川"*200
+    e=replace(e,content=source,source_content=source)
+    engine.translator.translate=Mock(side_effect=[OutputTokenLimitError("limit"),"산"*199,"강"*200])
+    assert engine._translate_batch([e],"")[e.element_id]=="산"*199+" "+"강"*200
+    calls=engine.translator.translate.call_args_list
+    assert "川"*200 in calls[1].args[0].split("\n\n\n")[0]
+    assert "山"*199 in calls[2].args[0].split("\n\n\n")[0]
