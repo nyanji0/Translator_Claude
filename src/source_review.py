@@ -235,6 +235,10 @@ def shares_reading_flow(a, b):
         # Unknown/vertical reading order is deliberately not guessed.
         if a.metadata.get('writing_mode', 'horizontal') != 'horizontal':
             return False
+        if (a.metadata.get('paragraph_group_id') and
+                a.metadata['paragraph_group_id']==b.metadata.get('paragraph_group_id') and
+                a.metadata.get('column_id')==b.metadata.get('column_id')):
+            return True
         overlap = min(a.bbox[2], b.bbox[2]) - max(a.bbox[0], b.bbox[0])
         width = min(a.bbox[2] - a.bbox[0], b.bbox[2] - b.bbox[0])
         gap = max(a.bbox[1], b.bbox[1]) - min(a.bbox[3], b.bbox[3])
@@ -1084,8 +1088,9 @@ def compact_for_layout(elements, translations, folder, signature, translator, bu
     plans = {r['element_id']: r for r in baseline.get('regions', [])}
     overflow = {i.get('element_id') for i in baseline.get('issues', []) if i.get('code') == 'overflow'}
     small = {k for k, r in plans.items() if r.get('fontsize', 99) < 8}
-    selected = sorted((e for e in elements if e.element_id in overflow | small),
-                      key=lambda e: (e.element_id not in overflow, plans.get(e.element_id, {}).get('fontsize', 0)))
+    below = {k for k,r in plans.items() if r.get('preferred_met') is False}
+    selected = sorted((e for e in elements if e.element_id in overflow | small | below),
+                      key=lambda e: (e.element_id not in overflow, e.element_id not in small, plans.get(e.element_id, {}).get('fontsize', 0)))
     proposals, records = {}, {}
     attempts = 0
     for el in selected:
