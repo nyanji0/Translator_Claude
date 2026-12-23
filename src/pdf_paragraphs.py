@@ -1,5 +1,6 @@
 """Reconstruct horizontal reading units while retaining every source glyph."""
 import hashlib
+from bisect import bisect_right
 import re
 import statistics
 from dataclasses import replace
@@ -87,7 +88,8 @@ def _join(a, b, separator=''):
 
 LIMIT = 1200
 LIST = re.compile(r'^\s*(?:[■●•・◆◇□★▼※]|[-*]\s|\d+[.)．](?!\d))')
-VOICE = re.compile(r'^\s*(?:[^「『\n]{0,18}[「『]|[^：:\n]{1,18}[：:](?!//)|[“"])')
+LABEL = re.compile(r'^\s*[^\s：:。！？、,.!?]{1,10}[：:](?!//|\d{2}[:：])\s*(?=\S)')
+VOICE = re.compile(r'^\s*(?:[^「『\n。！？]{0,18}[「『]|[“"])')
 END = re.compile(r'(?:[。！？!?]+|(?<!\.)\.(?!\.))[」』”"）)]*(?=\s|$|[^\x00-\x7f])')
 
 
@@ -111,6 +113,83 @@ def sentence_parts(text, halve=False):
             parts.append(text[start:end].strip())
             start = end
     return parts + [text[start:].strip()]
+
+
+def bounded_clauses(text, terms=(), limit=LIMIT):
+    """Lossless fallback for a sentence too long for a single model request."""
+    if len(text) <= limit:
+        return [text]
+    token = re.compile(r'TRPGSANCLOCK[A-Z]+END|(?:\d+[dDＤｄ]\d+(?:[+\-]\d+)?|'
+                       r'\d+(?:[.,，．]\d+)*)(?:％|%|回|人|点)?|'
+                       r'場合に限り|場合は|ならば|なければ|するとき|できない|以上|以下|未満')
+    blocked = set()
+    for m in token.finditer(text):
+        blocked.update(range(m.start()+1,m.end()))
+    for term in set(terms):
+        if len(term)<2:
+            continue
+        for m in re.finditer(re.escape(term),text):
+            blocked.update(range(m.start()+1,m.end()))
+    breaks = [m.end() for m in re.finditer(r'[、，,;；\s]|場合は|ならば|するとき',text)
+              if m.end() not in blocked]
+    parts = []
+    start = 0
+    while len(text)-start > limit:
+        end = start+limit
+        index = bisect_right(breaks,end)
+        if index and breaks[index-1] > start and text[start:breaks[index-1]].strip():
+            end = breaks[index-1]
+        while end>start and end in blocked:
+            end -= 1
+        if end==start:
+            raise ValueError('분리할 수 없는 보호 표기가 번역 요청 상한보다 깁니다.')
+        parts.append(text[start:end])
+        start = end
+    return parts+[text[start:]]
+
+
+def _mark_boundaries(column, bounds, images):
+    """Only classify short isolated margin runs, adjacent captions and repeated fields."""
+    def mark(e, role, reason):
+        e.metadata.update(role=role, paragraph_boundary_reason=reason, _nonbody=True)
+
+    def field(e):
+        match = LABEL.match(e.content)
+        return match and re.fullmatch(r'[^。！？!?：:\n]{1,16}',e.content[match.end():])
+
+    for i,e in enumerate(column):
+        size = e.metadata['fontsize']
+        box = fitz.Rect(e.bbox)
+        if i and field(e) and field(column[i-1]):
+            prev = column[i-1]
+            if (abs(prev.bbox[0]-box.x0)<=.5*size and 0<=box.y0-prev.bbox[3]<=2*size
+                    and prev.metadata['fontsize']==size):
+                for row in (prev,e):
+                    mark(row,'field','repeated_label_value')
+        if e.metadata.get('_nonbody') and e.metadata.get('role') not in ('content',None):
+            continue
+        if box.height>1.8*size or len(e.content.strip())>24:
+            continue
+        if any(0<=box.y0-r.y1<=1.25*size and
+               min(r.x1,box.x1)-max(r.x0,box.x0)>=box.width*.7 and
+               box.width<=r.width+size for r in images):
+            mark(e,'caption','short_text_below_image')
+            continue
+        top = box.y0 <= bounds.y0+min(bounds.height*.09,4*size)
+        bottom = box.y1 >= bounds.y1-min(bounds.height*.09,4*size)
+        if not (top or bottom):
+            continue
+        if re.fullmatch(r'\s*[-–—]?\s*\d+(?:\s*/\s*\d+)?\s*[-–—]?\s*',e.content):
+            mark(e,'page_number','margin_page_number')
+            continue
+        # A normal body run near the page edge is not a running heading.
+        if (box.width>12*size or LIST.match(e.content) or VOICE.match(e.content) or LABEL.match(e.content)
+                or (len(column)>1 and not any(t.bbox[2]-t.bbox[0]>=box.width*1.4 for t in column))):
+            continue
+        if top and i==0 and (len(column)==1 or column[1].bbox[1]-box.y1>=.55*size):
+            mark(e,'header','isolated_top_margin')
+        elif bottom and i==len(column)-1 and (not i or box.y0-column[i-1].bbox[3]>=.55*size):
+            mark(e,'footer','isolated_bottom_margin')
 
 
 def _connect(a, b):
@@ -341,7 +420,7 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
                 size > body*1.25 or e.content.strip().isdigit() or
                 re.match(r'^(?:図|表|Fig\.?|Table)\s*\d|^(?:STR|CON|DEX|INT|POW|HP|MP)\s*[:：]?\s*\d',e.content,re.I)
                 or (not e.metadata.get('ruby') and right-x < size*6 and not re.search(r'[。！？.!?」』]$',e.content.strip())
-                    and not LIST.match(e.content) and not VOICE.match(e.content))):
+                    and not LIST.match(e.content) and not VOICE.match(e.content) and not LABEL.match(e.content))):
             e.metadata['_nonbody'] = True
     spacing = []
     samples = {}
@@ -349,6 +428,7 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
         c.sort(key=lambda e:e.bbox[1])
         if not _text(c[0]):
             continue
+        _mark_boundaries(c, page.rect * page.derotation_matrix, illustrations)
         boundary = min(e.bbox[0] for e in c)
         for i,e in enumerate(c):
             m, size = e.metadata, e.metadata['fontsize']
@@ -356,13 +436,15 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
                 m['column_id'] = f'{e.page_num}:{idx}'
                 m['_column_left'] = boundary
             if (not m.get('_dialogue_tail') and i+1<len(c) and e.bbox[0]-boundary>=.8*size and
-                    abs(c[i+1].bbox[0]-boundary)<.4*size and (not i or not LIST.match(c[i-1].content))):
+                    abs(c[i+1].bbox[0]-boundary)<.4*size and
+                    (not i or (not LIST.match(c[i-1].content) and
+                               abs(e.bbox[0]-c[i-1].bbox[0])>=.4*size))):
                 m['paragraph_start'] = True
                 m['_coordinate_indent'] = True
             panel = tuple(k for k,r in enumerate(panels) if r.contains(fitz.Rect(e.bbox)))
             m['_flow'] = (idx, round(size,1), m.get('flags'),m.get('color'),panel,
                           tuple(sorted({s.get('alpha',255) for s in m.get('spans',[]) if s.get('text','').strip()})))
-            m['prose_layout'] = not (m.get('_nonbody') or LIST.match(e.content) or VOICE.match(e.content))
+            m['prose_layout'] = not (m.get('_nonbody') or LIST.match(e.content) or VOICE.match(e.content) or LABEL.match(e.content))
         for a,b in zip(c,c[1:]):
             size = a.metadata['fontsize']
             gap = b.bbox[1]-a.bbox[3]
@@ -499,11 +581,20 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
             hard_break = (el.metadata.get('paragraph_start')
                 or prev.metadata.get('_nonbody')
                 or (el.metadata.get('_nonbody') and not ruby_tail) or LIST.match(el.content)
-                or VOICE.match(el.content) or blocked or gap < -.3*size
+                or VOICE.match(el.content) or LABEL.match(el.content) or blocked or gap < -.3*size
                 or (normal and gap >= normal[0]+max(.45*size,.5*normal[0]))
                 or prev.metadata['_flow'][4:] != el.metadata['_flow'][4:])
             hanging = LIST.match(a.content) and 0 <= el.bbox[0]-end[0] <= size*1.6
-            if done:
+            opened = any(a.content.count(op)>a.content.count(cl) for op,cl in [('「','」'),('『','』')])
+            item = bool(LIST.match(a.content) or LABEL.match(a.content))
+            if LABEL.match(a.content) and not done and not opened and len(a.content.strip())<=10:
+                a.metadata.setdefault('paragraph_boundary_reason','ambiguous_short_label')
+                hard_break = True
+            continuation = ((opened or item) and (aligned or hanging) and
+                            (gap<=size or (normal and regular)) and style==el.metadata['_flow'])
+            if continuation:
+                allow = True
+            elif done:
                 allow = (regular and fill >= .6 and a.metadata['prose_layout'] and
                          el.metadata['prose_layout'] and not prev.metadata.get('_nonbody')
                          and len(prev.content.strip()) >= 6 and style==el.metadata['_flow']
@@ -511,7 +602,7 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
             else:
                 allow = special or (not prev.metadata.get('_nonbody') and
                     (gap<=.55*size or regular or continued_wide_line(a,el,end,gap,size)))
-            if not special and prev.content.rstrip().endswith((')', '）', '】', '》', '」', '』')):
+            if not special and not opened and prev.content.rstrip().endswith((')', '）', '】', '》', '」', '』')):
                 allow = False
             if (not hard_break and allow and (compatible(a,el) or wrapped)
                     and single_line(el) and not a.metadata.get('line_regions')
@@ -546,6 +637,7 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
                 lines = [line for part in chunk for line in part.content.splitlines()]
                 reason = ('list_continuation' if LIST.match(first.content) else
                           'dialogue_continuation' if VOICE.match(first.content) else
+                          'label_continuation' if LABEL.match(first.content) else
                           'learned_line_spacing' if len(group)>1 and m['_flow'] in learned else
                           'wrapped_sentence' if len(group)>1 else 'source_block')
                 m.setdefault('member_ids',[el.element_id])
@@ -554,7 +646,12 @@ def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=la
                 m.update(paragraph_group_id=gid, paragraph_chunk_index=i, paragraph_chunk_count=len(chunks),
                          source_lines=lines,source_line_count=len(lines),column_id=m.get('column_id'),
                          paragraph_grouping_reason=reason, joint_paragraph_layout=len(lines)>1,
-                         prose_layout=first.metadata['prose_layout'])
+                         prose_layout=bool(first.metadata['prose_layout'] or
+                            (len(group)>1 and reason in ('list_continuation','dialogue_continuation','label_continuation'))))
+                if reason=='list_continuation' and len(group)>1:
+                    indent = group[1].bbox[0]-first.bbox[0]
+                    if 0 < indent <= 1.6*m['fontsize']:
+                        m['hanging_indent'] = indent
             output.append(el)
     for i,e in enumerate(output):
         e.index = offset+i

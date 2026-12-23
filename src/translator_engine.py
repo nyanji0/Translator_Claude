@@ -35,7 +35,7 @@ class TranslationCancelled(RuntimeError):
 
 class TranslationEngine:
     # Changing prompt or region segmentation must invalidate previous checkpoints.
-    PIPELINE_VERSION = "pdf-joint-paragraph-v9"
+    PIPELINE_VERSION = "pdf-joint-paragraph-v10"
     EDIT_VERSION = "original-pdf-series-glossary-v8-sanc-protection"
     MAX_BATCH_CHARS = 6000
     MAX_BATCH_ELEMENTS = 16
@@ -755,12 +755,19 @@ class TranslationEngine:
         return [el.metadata.get(key) for key in
                 ('paragraph_group_id','paragraph_chunk_index','paragraph_chunk_count')]
 
-    def _sentence_retry(self, el, glossary, progress, *, halve=True):
-        from src.pdf_paragraphs import sentence_parts
+    def _sentence_retry(self, el, glossary, progress, *, halve=True, exhausted=False):
+        from src.pdf_paragraphs import LIMIT, bounded_clauses, sentence_parts
         depth = el.metadata.get('_output_split_depth', 0)
         if not el.metadata.get('paragraph_group_id') or depth >= 5 or '\n\n' in el.content:
             return None
         parts = sentence_parts(el.content, halve)
+        limit = LIMIT
+        if exhausted and len(parts)==1 and 128<len(el.content)<=LIMIT:
+            limit = (len(el.content)+1)//2
+        if any(len(part)>limit for part in parts):
+            entries = self.glossary_prompts.relevant_entries(self.glossary_data,el.content,include_reference=True)
+            terms = [term for entry in entries for term in [entry['source'], *entry.get('aliases',[])]]
+            parts = [piece for part in parts for piece in bounded_clauses(part, terms, limit)]
         if len(parts) < 2:
             return None
         values = []
@@ -789,7 +796,7 @@ class TranslationEngine:
                  'error': str(error or ''), 'kind': 'repetition_limit' if repeating else 'output_limit',
                  'element_ids': [e.element_id for e in batch]})
         if len(batch)==1:
-            recovered = self._sentence_retry(batch[0],glossary_str,progress)
+            recovered = self._sentence_retry(batch[0],glossary_str,progress,exhausted=True)
             if recovered:
                 return recovered
         if repeating:
