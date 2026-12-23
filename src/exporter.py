@@ -510,6 +510,16 @@ class SpatialExporter:
                 if is_prose:el.metadata['_prose_parent'] = parent
                 merged.append(el)
         result = merged
+        counters = {}
+        for part in result:
+            parent = part.metadata.get('parent_id')
+            if parent:
+                for key in tuple(part.metadata):
+                    if key.startswith('paragraph_') or key in ('prose_layout','joint_paragraph_layout',
+                            'source_line_count','source_lines','layout_members','member_ids','column_id'):
+                        part.metadata.pop(key)
+                part.metadata['part_index'] = counters.get(parent,0)
+                counters[parent] = part.metadata['part_index']+1
         # Allocate the intervening boundary to the lower line before fitting new ink.
         for el in result:
             if not el.bbox or el.metadata.get('writing_mode') == 'vertical-rl':
@@ -1118,6 +1128,106 @@ class SpatialExporter:
                 cursor = max(cursor, right)
         return changed
 
+    def _fit_prose(self, el, page, neighbors, images, body, css, archive, digest, low, cancel):
+        """Reserve in reading order. Earlier reservations and later original ink are obstacles."""
+        original = fitz.Rect(el.bbox)
+        size = el.metadata['fontsize']
+        preferred = min(size,max(9,size*.9)) if size>=9 else size*.9
+        goal = max(low,preferred/size)
+        best = None
+        seen = set()
+
+        def measure(rect, leading):
+            nonlocal best
+            key = (tuple(rect),leading)
+            if key in seen:
+                return
+            seen.add(key)
+            if cancel:
+                cancel()
+            style = css + f'div {{line-height:{leading};}}'
+            spare, scale = self._probe_fit(rect,body,style,archive,low,digest)
+            if spare<0 or scale<low-.00001:
+                return
+            if rect != original and spare>0:
+                # Consume only the necessary part of the gap above, then below.
+                trim = fitz.Rect(rect)
+                trim.y0 = min(original.y0, trim.y0+max(0,spare-.2))
+                trim.y1 = max(original.y1, trim.y1-max(0,spare-.2-(trim.y0-rect.y0)))
+                check, factor = self._probe_fit(trim,body,style,archive,low,digest)
+                if check>=0 and factor>=scale:
+                    rect, spare, scale = trim,check,factor
+            rank = (scale>=goal-.00001,leading>=1.1,scale,-rect.get_area(),leading)
+            if not best or rank>best[0]:
+                best = rank,rect,style,leading,spare,scale
+
+        measure(original,1.2)
+        if not best or not best[0][0]:
+            candidates = [original]
+            for width,up in ((False,False),(False,True),(True,True)):
+                r = self._available_rect(el,page,neighbors,images,grow_width=width,grow_up=up,
+                                         flexible_width=width)
+                if width:
+                    # Do not infer free columns from an empty half of the page.
+                    bound = el.metadata.get('_width',original.width)
+                    for drawing in page.get_drawings():
+                        panel = fitz.Rect(drawing['rect'])
+                        if (panel.contains(original) and panel.get_area()<page.rect.get_area()*.8 and
+                                any(item[0]=='re' for item in drawing['items'])):
+                            bound = max(bound, panel.x1-original.x0-1)
+                            break
+                    # Keep an established column margin, even if the sheet itself is wider.
+                    r.x0 = max(r.x0,el.metadata.get('_column_left',original.x0-size))
+                    r.x1 = min(r.x1,max(original.x1,original.x0+bound))
+                if r.contains(original):
+                    candidates.append(r)
+            for leading in (1.2,1.1,1.0):
+                for rect in candidates:
+                    measure(rect,leading)
+                if best and best[0][0] and (best[5]==1 or leading==1.1):
+                    break
+        if not best:
+            return None
+        _,rect,style,leading,spare,scale = best
+        details = dict(original_fontsize=size,preferred_floor=preferred,minimum_fontsize=size*low,
+                       effective_floor=size*goal,preferred_met=scale>=goal-.00001,
+                       original_layout_bbox=list(original),expanded=rect.get_area()>original.get_area()+.01)
+        return rect,style,leading,spare,scale,details
+
+    def _balance_prose(self, entries, regions, archive, digest, obstacles, cancel):
+        by_id = {entry[0].element_id:i for i,entry in enumerate(entries)}
+        rows = {r['element_id']:r for r in regions if 'preferred_met' in r}
+        groups = []
+        for el, *_ in sorted(entries, key=lambda entry: (
+                entry[0].metadata.get('column_id') or '', entry[0].bbox[1])):
+            row = rows.get(el.element_id)
+            if not row or not row['preferred_met'] or not row.get('column_id'):
+                continue
+            if groups:
+                prev = groups[-1][-1]
+                gap = fitz.Rect(prev.bbox) | fitz.Rect(el.bbox)
+                gap.y0, gap.y1 = prev.bbox[3], el.bbox[1]
+                if (el.metadata.get('_flow') == prev.metadata.get('_flow') and
+                        el.metadata.get('column_id') == prev.metadata.get('column_id') and
+                        gap.y1>=gap.y0 and not any(gap.intersects(r) for r in obstacles)):
+                    groups[-1].append(el)
+                    continue
+            groups.append([el])
+        for group in groups:
+            cap = min(rows[e.element_id]['fontsize'] for e in group)+.5
+            for e in group:
+                row = rows[e.element_id]
+                if row['fontsize'] <= cap or cap < row['effective_floor']:
+                    continue
+                if cancel:
+                    cancel()
+                i = by_id[e.element_id]
+                _,body,css,_ = entries[i]
+                style = css+f'div {{font-size:{cap}pt;}}'
+                if self._probe_fit(fitz.Rect(e.bbox),body,style,archive,1,digest)[0]>=0:
+                    entries[i] = (e,body,style,1)
+                    row.update(fontsize=cap,scale=cap/row['original_fontsize'],balanced=True)
+
     def export_from_spatial_elements(self, elements, output_path, base_dir=".", *,
                                     source_pdf=None, report_path=None, review_issues=None,
                                     cancel_check=None, preflight_only=False, progress_callback=None):
@@ -1190,8 +1300,17 @@ class SpatialExporter:
                     (preflight_only and e.metadata.get('image_pending') and
                      (e.source_content==e.content or e.metadata.get('image_location_required'))) or
                     (e.metadata.get('image_location_required') and e.content.strip()=='[원본 이미지 유지]'))]
+                # Reserve prose top-to-bottom without reordering vertical text, cells or overlays.
+                prose_positions = [i for i,e in enumerate(text_elements) if e.metadata.get('prose_layout')
+                                   and e.metadata.get('target_language','ko')=='ko' and e.bbox]
+                ordered = sorted((text_elements[i] for i in prose_positions),
+                                 key=lambda e:(e.page_num,e.bbox[1],e.bbox[0],e.element_id))
+                for pos, item in zip(prose_positions,ordered):
+                    text_elements[pos] = item
                 fitting_page = None
                 for el in text_elements:
+                    if cancel_check:
+                        cancel_check()
                     if fitting_page != el.page_num:
                         fitting_page = el.page_num
                         notify('문자 배치 준비', max(0, el.page_num), len(doc))
@@ -1298,7 +1417,7 @@ class SpatialExporter:
                                    for part in paragraphs)
                     if len(paragraphs) > 1:
                         css += 'div + div {margin-top:0.3em;}'
-                    if el.metadata.get('paragraph_start'):
+                    if el.metadata.get('paragraph_start') and not el.metadata.get('_coordinate_indent'):
                         css += 'div {text-indent:1em;}'
                     lines = el.metadata.get('line_regions', [])
                     parts = el.content.splitlines()
@@ -1331,6 +1450,12 @@ class SpatialExporter:
                               for s in el.metadata.get('spans', []) if s.get('text','').strip()}
                     if len(styles) > 1 and not styled_body:
                         table_rect = None  # Do not flatten mixed runs while reflowing a cell.
+                    prose = (table_rect is None and el.metadata.get('prose_layout')
+                             and el.metadata.get('target_language','ko')=='ko'
+                             and not any(el.metadata.get(k) for k in ('image_overlay',
+                                         'separate_cell','protected_lines','review_reasons')) and len(styles)<=1)
+                    if prose and not el.metadata.get('preserve_line_breaks'):
+                        body = ''.join('<div>'+html.escape(' '.join(p.splitlines()))+'</div>' for p in paragraphs)
                     if table_rect is not None:
                         rect = table_rect
                         el.bbox = tuple(rect)
@@ -1343,7 +1468,7 @@ class SpatialExporter:
 
                     # Preserve short headings/labels as source lines before
                     # accepting a technically fitting but awkward wrapped result.
-                    if (table_rect is None and len(el.content.strip()) <= (40 if size >= 14 else 12) and not el.metadata.get('separate_cell')
+                    if (not prose and table_rect is None and len(el.content.strip()) <= (40 if size >= 14 else 12) and not el.metadata.get('separate_cell')
                             and (len(el.metadata.get('line_regions', [])) <= 1 or size >= 14)):
                         label_rect = self._single_line_space(el, page, text_elements,
                             [e for e in elements if e.element_type == ElementType.IMAGE], short_label=True)
@@ -1385,6 +1510,17 @@ class SpatialExporter:
                             el.bbox = tuple(rect)
                     source_bbox = el.metadata.get('source_bbox', list(el.bbox))
                     fitted_leading = 1.2
+                    details = {}
+                    if prose:
+                        plan = self._fit_prose(el,page,text_elements,
+                            [e for e in elements if e.element_type==ElementType.IMAGE],body,css,archive,
+                            font_digest,scale_low,cancel_check)
+                        if not plan:
+                            report['issues'].append(self._issue(el,'overflow',
+                                f'최소 배율 {scale_low:.0%}에서 번역문이 영역에 들어가지 않습니다.'))
+                            continue
+                        rect,css,fitted_leading,spare,scale,details = plan
+                        el.bbox = tuple(rect)
                     if spare < 0:
                         vertical = self._available_rect(el, page, text_elements,
                             [e for e in elements if e.element_type == ElementType.IMAGE], grow_width=False)
@@ -1474,7 +1610,7 @@ class SpatialExporter:
                         continue
                     # A technically fitting box can still shrink readable source text
                     # below 8pt. Use verified free space before accepting that reduction.
-                    if size >= 8 and size * scale < 8:
+                    if not prose and size >= 8 and size * scale < 8:
                         readable_floor = max(scale_low, 8 / size)
                         improved = False
                         for grow_width in (False, True):
@@ -1509,6 +1645,11 @@ class SpatialExporter:
                         if word_spare >= 0 and word_scale >= scale - .0001:
                             body, scale = word_body, word_scale
                             word_wrap = True
+                    if prose:
+                        details['preferred_met'] = size*scale >= details['effective_floor']-.001
+                        if not details['preferred_met']:
+                            report.setdefault('warnings',[]).append(self._issue(el,'below_preferred',
+                                f"본문 선호 하한 {details['effective_floor']:.1f}pt 미달 ({size*scale:.1f}pt)"))
                     grouped.setdefault(el.page_num, []).append((el, body, css, scale_low))
                     if size * scale < 8:
                         report.setdefault('warnings', []).append(self._issue(el, 'small_font',
@@ -1520,10 +1661,20 @@ class SpatialExporter:
                         "expanded": list(el.bbox) != source_bbox,
                         "foreground_avoided": bool(el.metadata.get('foreground_rects')),
                         "scale": scale, "fontsize": size * scale,
-                        "line_height": fitted_leading, "korean_word_wrap": word_wrap})
+                        "line_height": fitted_leading, 'korean_word_wrap': word_wrap,
+                        'member_count':len(el.metadata.get('member_ids',[el.element_id]))-el.metadata.get('ruby_count',0),
+                        'ruby_count':el.metadata.get('ruby_count',0),
+                        **{k:v for k,v in el.metadata.items() if k.startswith('paragraph_') or k in
+                           ('column_id','prose_layout','source_line_count','parent_id','part_index')},**details})
                 link_plans = {}
                 for page_idx, entries in grouped.items():
                     page = doc[page_idx]
+                    obstacles = [fitz.Rect(e.bbox) for e in text_elements if e.page_num==page_idx and e.bbox]
+                    obstacles.extend(fitz.Rect(e.bbox) for e in elements if e.page_num==page_idx and e.bbox
+                                     and e.element_type==ElementType.IMAGE and e.metadata.get('subrole')!='background')
+                    obstacles.extend(fitz.Rect(d['rect'])+(-.1,-.1,.1,.1) for d in page.get_drawings()
+                                     if d['rect'].height<2)
+                    self._balance_prose(entries,report['regions'],archive,font_digest,obstacles,cancel_check)
                     report['issues'].extend(self._page_obstacle_issues(page, entries,
                         [e for e in elements if e.element_type == ElementType.IMAGE]))
                     try:

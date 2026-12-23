@@ -148,7 +148,10 @@ def apply_edits(folder, signature, elements, translations):
     recovered_records = []
     def member_matches(old_key, element):
         members = element.metadata.get('member_ids', [])
-        return old_key in members or old_key.rsplit('_paragraph_', 1)[0] in members
+        base = old_key.rsplit('_paragraph_', 1)[0]
+        return (old_key in members or base in members or
+                base == element.element_id.rsplit('_paragraph_', 1)[0] or
+                any(member.startswith(base + '_piece_') for member in members))
     for key, edit in data.get('edits', {}).items():
         el = by_id.get(key)
         related = [e for e in elements if member_matches(key,e)]

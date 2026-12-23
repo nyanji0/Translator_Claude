@@ -35,7 +35,8 @@ class TranslationCancelled(RuntimeError):
 
 class TranslationEngine:
     # Changing prompt or region segmentation must invalidate previous checkpoints.
-    PIPELINE_VERSION = "original-pdf-series-glossary-v8-sanc-protection"
+    PIPELINE_VERSION = "pdf-joint-paragraph-v9"
+    EDIT_VERSION = "original-pdf-series-glossary-v8-sanc-protection"
     MAX_BATCH_CHARS = 6000
     MAX_BATCH_ELEMENTS = 16
 
@@ -146,7 +147,11 @@ class TranslationEngine:
         extracted_text = "\n\n".join('\n'.join(line for line in e.content.splitlines()
             if line not in protected_lines(e.content,self.source_language,self.target_language))
             for e in elements if e.element_type != ElementType.IMAGE)
-        text_hash = hashlib.sha256(extracted_text.encode('utf-8')).hexdigest()
+        legacy = '\n\n'.join(line for e in elements if e.element_type != ElementType.IMAGE
+            for line in e.metadata.get('source_lines',[e.content])
+            if line not in protected_lines(e.content,self.source_language,self.target_language))
+        text_hash = hashlib.sha256(re.sub(r'\s+', '', extracted_text).encode()).hexdigest()
+        compatible_hashes = {text_hash, *(hashlib.sha256(t.encode()).hexdigest() for t in (legacy, extracted_text))}
         self.rulebook_data = GlossaryLoader().load(self.rulebook_path) if self.rulebook_path else normalize_glossary({})
         rulebook_signature = hashlib.sha256(json.dumps(self.rulebook_data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         if self.glossary_mode == "selected":
@@ -159,11 +164,12 @@ class TranslationEngine:
             binding = json.loads(binding_path.read_text(encoding="utf-8")) if binding_path.exists() else {}
             saved = Path(binding.get("path", ""))
             if (binding.get("source_sha256") == source_hash and
-                binding.get("text_sha256") == text_hash and
+                binding.get("text_sha256") in compatible_hashes and
                 binding.get("extraction_model") == self.glossary_model and
                 binding.get("rulebook_signature") == rulebook_signature and
                 binding.get("requested_name") == self.glossary_name and saved.is_file() and
                 saved.resolve().parent == self.glossary_manager.base_dir.resolve()):
+                text_hash = binding['text_sha256']  # Keep reviewed coverage binding.
                 self.glossary_data = GlossaryLoader().load(saved)
                 self.glossary_path = str(saved.resolve())
                 log(f"[정보] 이 문서에서 저장한 용어집 재사용: {saved.name}")
@@ -480,7 +486,7 @@ class TranslationEngine:
                 prompt = translation_request(source,
                     self.glossary_prompts.relevant_entries(self.glossary_data, term_source),
                     json.dumps(context, ensure_ascii=False) if context else None)
-            identity = {'version': self.PIPELINE_VERSION, 'model': self.translator.model,
+            identity = {'version': self.PIPELINE_VERSION, 'chunk': self._chunk_key(el), 'model': self.translator.model,
                         'id': el.element_id, 'source': source, 'prompt': prompt,
                         'options': self.translator.options, 'glossary': self.glossary_prompts.relevant_entries(self.glossary_data, term_source)}
             key = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -504,6 +510,11 @@ class TranslationEngine:
                     response = self.translator.translate(prompt, progress_callback=sub.receive if sub else lambda _: self._check_cancel())
                     self._check_cancel()
                     response = self._plain_translation_response(response)
+                    if attempt == 1 and self._paragraph_risk(el,response):
+                        recovered = self._sentence_retry(el,glossary_str,sub)
+                        if recovered:
+                            results.update(recovered)
+                            break
                     problems = self._addition_issues(el, response)
                     deferred_numeric = attempt == 2 and numeric_review_only(problems)
                     if problems and not deferred_numeric:
@@ -554,6 +565,11 @@ class TranslationEngine:
                 except TranslationCancelled:
                     raise
                 except (ValueError, RuntimeError, requests.RequestException) as exc:
+                    if isinstance(exc, ValueError) and attempt == 1:
+                        recovered = self._sentence_retry(el,glossary_str,sub)
+                        if recovered:
+                            results.update(recovered)
+                            break
                     diagnostic = None
                     if self.region_cache_dir:
                         diagnostic = self.region_cache_dir.parent / 'translation_diagnostics' / f'{key}-attempt-{attempt}.json'
@@ -562,6 +578,11 @@ class TranslationEngine:
                     if attempt == 2:
                         raise ValueError(f'영역 번역 실패: {el.element_id}: {exc}'
                                          + (f'\n응답 기록: {diagnostic}' if diagnostic else '')) from exc
+                    if context and response and numeric_review_only(self._addition_issues(el,response)) and not el.metadata.get('paragraph_group_id'):
+                        from src.source_review import essential_context
+                        context = essential_context(el)
+                        if not context:
+                            formatting = formatting_without_context
                     prompt = ('Translate only the following source into Korean. Do not add any facts, '
                               'numbers, statistics, explanations or placeholders. Return translation only.\n'
                               + formatting + '\nTerminology:\n' + terms + '\nSOURCE:\n' + source)
@@ -576,7 +597,24 @@ class TranslationEngine:
         return addition_issues(element.content, translated, element.metadata.get('translation_context'),
                                [e['target'] for e in terms])
 
+    def _paragraph_risk(self, el, value):
+        if not el.metadata.get('paragraph_group_id') or not value:
+            return False
+        from collections import Counter
+        def numbers(text):
+            return Counter(re.findall(r'\d+(?:[dD]\d+|[.]\d+)?',unicodedata.normalize('NFKC',text).lower()))
+        if (numbers(el.content) - numbers(value) or
+                len(el.content)>=80 and not .2 <= len(value)/len(el.content) <= 4):
+            return True
+        return any(t.get('target') and t['target'] not in value
+                   for t in self.glossary_prompts.relevant_entries(self.glossary_data, el.content))
+
     def _guard_json_results(self, batch, results, glossary_str, progress):
+        for el in batch:
+            if el.element_id in results and self._paragraph_risk(el,results[el.element_id]):
+                recovered = self._sentence_retry(el,glossary_str,progress)
+                if recovered:
+                    results.update(recovered)
         good = {e.element_id: results[e.element_id] for e in batch if e.element_id in results
                 and not self._addition_issues(e, results[e.element_id])}
         self._save_json_results([e for e in batch if e.element_id in good], good, glossary_str)
@@ -591,6 +629,10 @@ class TranslationEngine:
                 write_json_atomic(self.region_cache_dir.parent / 'translation_diagnostics' / f'{key}-additions.json',
                                   {'id': element.element_id, 'source': element.content,
                                    'response': results[element.element_id], 'issues': issues})
+            recovered = self._sentence_retry(element,glossary_str,progress)
+            if recovered:
+                results.update(recovered)
+                continue
             # Retry the affected region with essential sentence continuations only.
             from src.source_review import recovery_metadata
             isolated = replace(element, metadata=recovery_metadata(element))
@@ -708,6 +750,33 @@ class TranslationEngine:
         if remaining:log(f'[WARN] 인접 번역 중복 확인 필요: {len(remaining)}건. 원문을 삭제하지 않고 검토 후보로 남겼습니다.')
         return translations
 
+    @staticmethod
+    def _chunk_key(el):
+        return [el.metadata.get(key) for key in
+                ('paragraph_group_id','paragraph_chunk_index','paragraph_chunk_count')]
+
+    def _sentence_retry(self, el, glossary, progress, *, halve=True):
+        from src.pdf_paragraphs import sentence_parts
+        depth = el.metadata.get('_output_split_depth', 0)
+        if not el.metadata.get('paragraph_group_id') or depth >= 5 or '\n\n' in el.content:
+            return None
+        parts = sentence_parts(el.content, halve)
+        if len(parts) < 2:
+            return None
+        values = []
+        for i, text in enumerate(parts):
+            self._check_cancel()
+            context = dict(el.metadata.get('translation_context', {}))
+            if i:
+                context['before'] = parts[i-1][-300:]
+            if i+1 < len(parts):
+                context['after'] = parts[i+1][:300]
+            part = replace(el, content=text, source_content=text, element_id=f'{el.element_id}_sentence_{i}',
+                           metadata={**el.metadata, '_output_split_depth': depth+1, 'translation_context':context})
+            meter = progress.segment(i,len(parts),len(text)) if progress else None
+            values.append(self._translate_batch([part], glossary, meter)[part.element_id].strip())
+        return {el.element_id:' '.join(values)}
+
     def _recover_output_limit(self, batch, glossary_str, progress, error=None):
         self._check_cancel()
         repeating = isinstance(error, RepetitionLimitError)
@@ -719,6 +788,10 @@ class TranslationEngine:
                  'response': self.translator.last_response, 'metrics': self.translator.last_metrics,
                  'error': str(error or ''), 'kind': 'repetition_limit' if repeating else 'output_limit',
                  'element_ids': [e.element_id for e in batch]})
+        if len(batch)==1:
+            recovered = self._sentence_retry(batch[0],glossary_str,progress)
+            if recovered:
+                return recovered
         if repeating:
             from src.source_review import recovery_metadata
             batch = [replace(e, metadata=recovery_metadata(e)) for e in batch]
@@ -811,7 +884,7 @@ class TranslationEngine:
             return {}
 
     def _json_region_identity(self, el, glossary_str):
-        return {'version': self.PIPELINE_VERSION, 'kind': 'json-region-v3-reference-terms',
+        return {'version': self.PIPELINE_VERSION, 'chunk': self._chunk_key(el), 'kind': 'json-region-v3-reference-terms',
                 'model': self.translator.model, 'options': self.translator.options,
                 'id': el.element_id, 'source': el.content,
                 'terms': self.glossary_prompts.relevant_entries(self.glossary_data, el.content, include_reference=True),
@@ -967,6 +1040,17 @@ class TranslationEngine:
 
     def _translate_batch_impl(self, batch, glossary_str, progress=None, _cache=True):
         self._check_cancel()
+        from src.pdf_paragraphs import LIMIT
+        long = [e for e in batch if e.metadata.get('paragraph_group_id') and len(e.content)>LIMIT]
+        if long:
+            result = {}
+            for e in long:
+                result.update(self._sentence_retry(e,glossary_str,progress,halve=False) or {})
+            if result:
+                rest = [e for e in batch if e.element_id not in result]
+                if rest:
+                    result.update(self._translate_batch(rest,glossary_str,progress,_cache))
+                return result
         from src.residual_review import is_review_notation
         preserved = {e.element_id: e.content for e in batch
                      if self._is_separator_text(e.content) or self._is_numeric_text(e.content)
@@ -988,7 +1072,8 @@ class TranslationEngine:
             return preserved
         # Split very long single regions for model input, then reassemble to the
         # same region before layout. No coordinates are delegated to the model.
-        if len(batch) == 1 and len(batch[0].content) > self.MAX_BATCH_CHARS:
+        if (len(batch) == 1 and len(batch[0].content) > self.MAX_BATCH_CHARS
+                and not batch[0].metadata.get('paragraph_group_id')):
             el = batch[0]
             pieces = MarkdownChunker(max_chunk_size=self.MAX_BATCH_CHARS)._intelligent_split(el.content)
             results = []
@@ -1080,6 +1165,10 @@ class TranslationEngine:
                     if pending:
                         valid.update(self._translate_batch(pending, glossary_str, progress, _cache=False))
                     return valid
+                if len(batch)==1:
+                    recovered = self._sentence_retry(batch[0],glossary_str,progress)
+                    if recovered:
+                        return recovered
                 prompt += "\nYour previous response was invalid. Return all IDs exactly once as valid JSON."
         # A malformed/empty item must not discard real source text. Bound recovery
         # by reducing the batch, then use the existing strict plain-text validator.
@@ -1417,6 +1506,8 @@ class TranslationEngine:
             with source.open("rb") as stream:
                 source_hash = hashlib.file_digest(stream, "sha256").hexdigest()
             log(f"[정보] 원문 분석: {source.name}", 0)
+            self.parser.source_language = self.source_language
+            self.parser.target_language = self.target_language
             self.parser.cancel_check = self._check_cancel
             elements = self.parser.parse_to_elements(str(source), base_dir=str(target),
                                                      log_callback=lambda message: log(message))
@@ -1486,6 +1577,11 @@ class TranslationEngine:
                 shutil.copy2(source, backup)
             from src.source_review import with_context
             elements = with_context(elements)
+            prose = [e for e in elements if e.metadata.get('paragraph_group_id')]
+            if prose:
+                log(f"[정보] 본문 원본 {sum(e.metadata['source_line_count'] for e in prose)}줄 → "
+                    f"문단 청크 {len(prose)}개 · 공동 배치 {sum(e.metadata['joint_paragraph_layout'] for e in prose)}개 · "
+                    f"평균 {sum(len(e.content) for e in prose)/len(prose):.1f}자")
             batches = self._batches(elements)
             log(f"TOTAL_CHUNKS:{len(batches)}")
             report["glossary"] = self._prepare_glossary(elements, source, source_hash, target, log)
@@ -1506,13 +1602,14 @@ class TranslationEngine:
             signature = hashlib.sha256(json.dumps({"source": source_hash,
                 "source_language":self.source_language,"target_language":self.target_language,
                 "model": self.translator.model, "glossary": self.glossary_data,
-                "version": self.PIPELINE_VERSION}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                "version": f"{self.EDIT_VERSION}-lang-{self.source_language}-{self.target_language}"}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             pm = ProgressManager(str(target), source.stem)
             # Keep user-edit identity stable; only generated translations depend on options.
             translation_signature = hashlib.sha256(json.dumps({
                 'document': signature, 'options': self.translator.options,
                 'format': self.translator.output_format, 'think': self.translator.think,
-                'request_rules': 'translation-request-v2',
+                'request_rules': self.PIPELINE_VERSION,
+                'units': [(e.element_id, self._chunk_key(e), e.content, e.metadata.get('translation_context')) for e in elements],
             }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             pm.prepare_spatial_session(translation_signature, str(source), batches)
             if force_chunk_index is not None:
@@ -1775,10 +1872,12 @@ class TranslationEngine:
                              "image_analysis_key":e.metadata.get('image_analysis_key'),
                              "language_preserved":bool(e.metadata.get('language_preserved')),
                              "target_language":self.target_language,
+                             **{k:v for k,v in e.metadata.items() if k.startswith('paragraph_') or
+                                k in ('column_id','source_line_count','prose_layout','joint_paragraph_layout')},
                              "member_ids": e.metadata.get('member_ids', [e.element_id]),
                              "element_type": e.element_type.name,
                              "context_references": e.metadata.get('context_references', {}),
-                             "context_layout": {k:e.metadata[k] for k in ('fontsize','writing_mode','separate_cell') if k in e.metadata},
+                             "context_layout": {k:e.metadata[k] for k in ('fontsize','writing_mode','separate_cell','paragraph_group_id','column_id','paragraph_chunk_index') if k in e.metadata},
                              "draft_translated": draft_translations[e.element_id],
                              "reviewed_translated": stage2_translations[e.element_id],
                              "review_changes": stage2_reasons.get(e.element_id, []),
@@ -1886,6 +1985,8 @@ class TranslationEngine:
                                 self.output_warnings.append(warning)
                                 log('[WARN] ' + warning)
                             layout_report.update(glossary=report["glossary"], terminology=report["terminology"])
+                            below = sum(r.get('preferred_met') is False for r in layout_report.get('regions',[]))
+                            log(f"{'[WARN]' if below else '[정보]'} 선호 하한 미달 문단 {below}개")
                             report = layout_report
                         except (OSError, ValueError, TypeError, AttributeError) as exc:
                             self.output_warnings.append(f'출력 보고서 읽기 실패: {exc}')

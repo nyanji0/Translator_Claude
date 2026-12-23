@@ -448,7 +448,9 @@ class DocParser:
                 from src.pdf_vertical import merge_vertical_columns
                 elements[page_start:] = merge_vertical_columns(elements[page_start:])
                 from src.pdf_paragraphs import reconstruct_paragraphs
-                elements[page_start:] = reconstruct_paragraphs(elements[page_start:], page)
+                elements[page_start:] = reconstruct_paragraphs(elements[page_start:], page,
+                    getattr(self,'source_language','auto'), getattr(self,'target_language','ko'),
+                    getattr(self,'cancel_check',None) or (lambda: None))
                 if not text_count and (image_count or page.get_drawings()):
                     self.review_issues.append({"code": "no_extractable_text", "page": page_idx + 1,
                         "reason": "추출 가능한 텍스트가 없습니다. 스캔·윤곽선 글자 또는 그림 전용 페이지인지 확인하세요."})

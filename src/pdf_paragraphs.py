@@ -84,7 +84,80 @@ def _join(a, b, separator=''):
     return replace(a, content=content, source_content=content, bbox=tuple(box), metadata=meta)
 
 
-def reconstruct_paragraphs(elements, page):
+
+LIMIT = 1200
+LIST = re.compile(r'^\s*(?:[■●•・◆◇□★▼※]|[-*]\s|\d+[.)．](?!\d))')
+VOICE = re.compile(r'^\s*(?:[^「『\n]{0,18}[「『]|[^：:\n]{1,18}[：:](?!//)|[“"])')
+END = re.compile(r'(?:[。！？!?]+|(?<!\.)\.(?!\.))[」』”"）)]*(?=\s|$|[^\x00-\x7f])')
+
+
+def sentence_ends(text):
+    for m in END.finditer(text):
+        if text[m.start()] == '.' and re.search(
+                r'(?i)\b(?:[A-Z]|Mr|Mrs|Dr|Ms|Prof|etc|vs|e\.g|i\.e|St|No)$', text[:m.start()]):
+            continue
+        yield m.end()
+
+
+def sentence_parts(text, halve=False):
+    length = len(text.rstrip())
+    cuts = [i for i in sentence_ends(text) if i < length]
+    if halve and cuts:
+        cuts = [min(cuts, key=lambda i: abs(i-len(text)/2))]
+    start = 0
+    parts = []
+    for end, following in zip(cuts, cuts[1:]+[len(text)]):
+        if halve or following-start > LIMIT:
+            parts.append(text[start:end].strip())
+            start = end
+    return parts + [text[start:].strip()]
+
+
+def _connect(a, b):
+    left, right = a.content.rstrip(), b.content.lstrip()
+    if re.search('[a-z]{3,}-$', left) and re.match('[a-z]', right):
+        if not re.search(r'\b(?:well|self|non|long|short|half|full|high|low)-$', left):
+            a = replace(a, content=left[:-1])
+        return _join(a, b)
+    return _join(a, b, '' if re.search('[ぁ-ヺ一-龥。！？、]', left[-20:] + right[:20]) else ' ')
+
+
+def _chunks(lines, target):
+    start = 0
+    length = 0
+    cut = 0
+    for i, line in enumerate(lines):
+        if target == 'ko' and length + len(line.content) > LIMIT and cut > start:
+            yield lines[start:cut]
+            start = cut
+            length = sum(len(e.content)+1 for e in lines[start:i])
+        length += len(line.content)+1
+        if any(p == len(line.content.rstrip()) for p in sentence_ends(line.content.rstrip())):
+            cut = i+1
+    yield lines[start:]
+
+
+def reconstruct_paragraphs(elements, page, source='auto', target='ko', cancel=lambda: None):
+    from src.language_policy import protected_lines
+    offset = elements[0].index if elements else 0
+    # PyMuPDF can return the two columns of each baseline as one block.
+    # Require repeated sentence-length runs and a clear, unruled gutter.
+    from collections import Counter
+    gutters = {}
+    rules = [d['rect'] for d in page.get_drawings()]
+    for el in elements:
+        lines = el.metadata.get('line_regions', [])
+        if not _text(el) or len(lines)!=2 or el.metadata.get('separate_cell'):
+            continue
+        a,b = sorted(lines,key=lambda l:l['bbox'][0])
+        size = el.metadata['fontsize']
+        if (abs(a['bbox'][1]-b['bbox'][1])<2 and b['bbox'][0]-a['bbox'][2]>=2*size
+                and all(l['bbox'][2]-l['bbox'][0]>=12*size and
+                        re.search('[。！？.!?]$',l['text'].strip()) for l in lines)
+                and not any(r.x0 < b['bbox'][0] and r.x1 > a['bbox'][2] and
+                            r.y0 <= a['bbox'][3]+size and r.y1 >= a['bbox'][1]-size for r in rules)):
+            gutters[el.element_id]=(round(a['bbox'][0]),round(b['bbox'][0]))
+    counts = Counter(gutters.values())
     prepared = []
     for el in elements:
         lines = el.metadata.get('line_regions', [])
@@ -107,7 +180,8 @@ def reconstruct_paragraphs(elements, page):
                 prepared.append(replace(el, content=line['text'], source_content=line['text'],
                     bbox=tuple(line['bbox']), element_id=el.element_id + f'_piece_{i}',
                     metadata={**el.metadata, 'source_bbox': list(line['bbox']),
-                        'separate_cell': shared_row, 'paragraph_start': line.get('paragraph_start', False),
+                        'separate_cell': el.metadata.get('separate_cell') or
+                            (shared_row and counts[gutters.get(el.element_id)]<4), 'paragraph_start': line.get('paragraph_start', False),
                         'layout_bbox': list(layout), 'line_regions': [line],
                         'chars': line['chars'], 'spans': line['spans'], 'fontsize': main['size'],
                         'color': main['color'], 'flags': main['flags']}))
@@ -118,10 +192,13 @@ def reconstruct_paragraphs(elements, page):
         lines = el.metadata.get('line_regions', [])
         if lines:
             el.metadata.setdefault('paragraph_start', lines[0].get('paragraph_start', False))
+        if _text(el) and protected_lines(el.content, source, target):
+            el.metadata['protected_lines'] = True
     removed = set()
     # Small kana directly above a larger overlapping base are pronunciation, not
     # independent prose. Ambiguous candidates stay independent for review.
     for ruby in elements:
+        cancel()
         if not _text(ruby) or not re.fullmatch(r'[ぁ-ゖァ-ヺー\s]+', ruby.content):
             continue
         r = fitz.Rect(ruby.bbox)
@@ -168,9 +245,26 @@ def reconstruct_paragraphs(elements, page):
         else:
             panel_groups.append((r, d['fill']))
     panels = [r for r, _ in panel_groups]
+    drawings = [fitz.Rect(d['rect']) for d in page.get_drawings()]
+    panels.extend(r for r in drawings if r.width > 4 and r.height > 4)
+    annotations = [a.rect for a in page.annots() or []] + [w.rect for w in page.widgets() or []]
     links = [fitz.Rect(link['from']) * page.derotation_matrix for link in page.get_links()]
     def avoids_artwork(a, b):
         union = _union([a.bbox, b.bbox])
+        if a.page_num != b.page_num or any(e.metadata.get('protected_lines') or
+                e.metadata.get('separate_cell') or e.element_type not in (ElementType.TEXT, ElementType.LIST_ITEM)
+                for e in (a,b)):
+            return False
+        if any(union.intersects(r) for r in annotations):
+            return False
+        if any(union.intersects(r) and not (fitz.Rect(a.bbox).intersects(r) or
+                fitz.Rect(b.bbox).intersects(r)) for r in links):
+            return False
+        if any(union.intersects(fitz.Rect(r)) for e in (a,b) for r in e.metadata.get('foreground_rects', [])):
+            return False
+        if any(r.height>1 and r.intersects(union) and not r.contains(union) and
+               not (fitz.Rect(a.bbox).intersects(r) or fitz.Rect(b.bbox).intersects(r)) for r in panels):
+            return False
         if sum(r.intersects(union) for r in links) > 1:
             return False
         if any(r.contains(fitz.Rect(a.bbox)) != r.contains(fitz.Rect(b.bbox)) for r in panels):
@@ -181,7 +275,9 @@ def reconstruct_paragraphs(elements, page):
             return False
         members = set(a.metadata.get('member_ids', [a.element_id])) | set(b.metadata.get('member_ids', [b.element_id]))
         for other in elements:
-            if other.element_id in members or other is a or other is b or not _text(other):
+            if other.element_id in members or other is a or other is b or not other.bbox:
+                continue
+            if other.bbox[1] >= union.y1 or other.bbox[3] <= union.y0:
                 continue
             r = fitz.Rect(other.bbox)
             if r.intersects(union) and not fitz.Rect(a.bbox).intersects(r) and not fitz.Rect(b.bbox).intersects(r):
@@ -209,19 +305,80 @@ def reconstruct_paragraphs(elements, page):
                 rows[-1] = _join(a, el)
                 continue
         rows.append(el)
-    # Do not cross a drawn rule or a panel boundary between consecutive lines.
-    drawings = [fitz.Rect(d['rect']) for d in page.get_drawings()]
-    # Learn repeated line spacing per aligned text column/style. Wide leading
-    # alone is not enough: use this allowance only for an unfinished long line.
+    positions = {e.element_id:i for i,e in enumerate(rows)}
+    columns = []
+    body = statistics.median([e.metadata['fontsize'] for e in rows if _text(e)] or [10])
+    by_position = {}
+    for e in sorted(rows, key=lambda e: e.bbox[0]):
+        cancel()
+        size = e.metadata.get('fontsize', body)
+        x, y, right, bottom = e.bbox
+        if not _text(e):
+            columns.append([e])
+            continue
+        # Cluster left edges without chaining a staircase across the gutter.
+        column = next((c for c in reversed(columns) if _text(c[0]) and
+                       x-c[0].bbox[0] <= size*1.6 and x < c[0].bbox[2]), None)
+        # The hanging tail of a wide dialogue can start under its opening quote.
+        previous = rows[positions[e.element_id]-1] if positions[e.element_id] else None
+        if (previous and previous.element_id in by_position and
+                previous.bbox[2]-previous.bbox[0]>=size*24 and
+                previous.bbox[0]<=x<=previous.bbox[0]+size*6 and right<=previous.bbox[2]+size and
+                -.3*size<=y-previous.bbox[3]<=size and
+                re.search('[「『]',previous.content) and re.search('[」』]$',e.content)):
+            column = by_position[previous.element_id]
+            e.metadata['_dialogue_tail'] = True
+        if column is None:
+            column = [e]
+            columns.append(column)
+        else:
+            column.append(e)
+        by_position[e.element_id] = column
+        if (re.fullmatch(r'\s*(?:《[^》]{1,32}》|【[^】]{1,32}】|[■●・◆]\S{1,4})\s*',e.content)
+                or re.search(r'(?i)\b(?:copyright|all rights reserved|licensed|licensing)\b|©',e.content)
+                or e.metadata.get('role') in ('header','footer','caption','title','label') or
+                e.metadata.get('protected_lines') or e.metadata.get('separate_cell') or
+                size > body*1.25 or e.content.strip().isdigit() or
+                re.match(r'^(?:図|表|Fig\.?|Table)\s*\d|^(?:STR|CON|DEX|INT|POW|HP|MP)\s*[:：]?\s*\d',e.content,re.I)
+                or (not e.metadata.get('ruby') and right-x < size*6 and not re.search(r'[。！？.!?」』]$',e.content.strip())
+                    and not LIST.match(e.content) and not VOICE.match(e.content))):
+            e.metadata['_nonbody'] = True
     spacing = []
-    for a, b in zip(rows, rows[1:]):
-        size = a.metadata.get('fontsize', 0)
-        if (size > 0 and compatible(a, b) and single_line(a) and single_line(b)
-                and abs(a.bbox[0] - b.bbox[0]) <= size * .5
-                and not a.metadata.get('separate_cell') and not b.metadata.get('separate_cell')):
-            gap = b.bbox[1] - a.bbox[3]
-            if .55 * size < gap <= 2 * size:
-                spacing.append((a.bbox[0], size, a.metadata.get('flags'), a.metadata.get('color'), gap))
+    samples = {}
+    for idx,c in enumerate(columns):
+        c.sort(key=lambda e:e.bbox[1])
+        if not _text(c[0]):
+            continue
+        boundary = min(e.bbox[0] for e in c)
+        for i,e in enumerate(c):
+            m, size = e.metadata, e.metadata['fontsize']
+            if len(c)>1:
+                m['column_id'] = f'{e.page_num}:{idx}'
+                m['_column_left'] = boundary
+            if (not m.get('_dialogue_tail') and i+1<len(c) and e.bbox[0]-boundary>=.8*size and
+                    abs(c[i+1].bbox[0]-boundary)<.4*size and (not i or not LIST.match(c[i-1].content))):
+                m['paragraph_start'] = True
+                m['_coordinate_indent'] = True
+            panel = tuple(k for k,r in enumerate(panels) if r.contains(fitz.Rect(e.bbox)))
+            m['_flow'] = (idx, round(size,1), m.get('flags'),m.get('color'),panel,
+                          tuple(sorted({s.get('alpha',255) for s in m.get('spans',[]) if s.get('text','').strip()})))
+            m['prose_layout'] = not (m.get('_nonbody') or LIST.match(e.content) or VOICE.match(e.content))
+        for a,b in zip(c,c[1:]):
+            size = a.metadata['fontsize']
+            gap = b.bbox[1]-a.bbox[3]
+            if (a.metadata['_flow']==b.metadata['_flow'] and -.3*size<=gap<=2*size
+                    and not any(e.metadata.get('_nonbody') for e in (a,b))):
+                spacing.append((a.bbox[0],size,a.metadata.get('flags'),a.metadata.get('color'),gap))
+                samples.setdefault(a.metadata['_flow'],[]).append((gap,b.bbox[1]-a.bbox[1]))
+        widths = {}
+        for e in c:
+            key = e.metadata['_flow']
+            widths[key] = max(widths.get(key,0),e.bbox[2]-boundary)
+        for e in c:
+            e.metadata['_width'] = widths[e.metadata['_flow']]
+    learned = {k:(statistics.median(g),statistics.median(p)) for k,v in samples.items()
+               if len(v)>=3 for g,p in [zip(*v)]}
+    rows = [e for c in columns for e in c]
 
     def continued_wide_line(a, b, end, gap, size):
         if b.metadata.get('paragraph_start') or re.match(r'^\s*[■●•]', b.content):
@@ -244,9 +401,12 @@ def reconstruct_paragraphs(elements, page):
                    and v[3] == a.metadata.get('color') and abs(v[4] - gap) <= size * .15]
         return len(samples) >= 3 and abs(gap - statistics.median(samples)) <= size * .15
 
+    groups = []
     result = []
     for el in rows:
-        if result:
+        cancel()
+        if result and _text(el) and _text(result[-1]) and el.metadata.get('column_id') and (
+                el.metadata['column_id']==result[-1].metadata.get('column_id')):
             a = result[-1]
             size = a.metadata.get('fontsize', 0)
             end = a.metadata.get('last_line_bbox', a.bbox)
@@ -323,30 +483,79 @@ def reconstruct_paragraphs(elements, page):
                     and r.y0-end[3] <= size*.25 and any(
                         abs(r.x0-s['bbox'][0]) < 1 and abs(r.x1-s['bbox'][2]) < 1
                         for s in a.metadata.get('spans', []))) for r in barriers)
-            if ((compatible(a, el) or wrapped) and single_line(el) and avoids_artwork(a, el) and
-                not a.metadata.get('separate_cell') and not el.metadata.get('separate_cell') and
-                not a.metadata.get('line_regions') and
-                (-.3 * size <= gap <= .55 * size or
-                 continued_wide_line(a, el, end, gap, size) or wrapped or quote_continuation or underline_continuation or grammar_continuation) and el.bbox[1] > end[1] and
-                (wrapped or abs(el.bbox[0] - end[0]) <= size * 1.2 or
-                 (re.match(r'^\s*[■●•]', a.content) and
-                  not re.match(r'^\s*[■●•]', el.content) and
-                  0 <= el.bbox[0] - end[0] <= size * 1.6)) and
-                not re.match(r'^\s*[■●•]', el.content) and not blocked):
-                separator = '' if re.search(r'[\u3040-\u30ff\u3400-\u9fff]$', a.content) and re.match(
-                    r'[\u3040-\u30ff\u3400-\u9fff]', el.content) else ' '
-                if el.metadata.get('paragraph_start') or re.match(
-                        r'^(?:[^：:\n]{1,20}[：:])', el.content):
-                    separator = '\n\n'
-                merged = _join(a, el, separator)
+            prev = groups[-1][-1]
+            done = bool(re.search(r'[。！？.!?][」』”"）)]*$', prev.content.rstrip()))
+            style = prev.metadata['_flow']
+            normal = learned.get(style)
+            fill = (end[2]-end[0])/max(.01,prev.metadata['_width'])
+            aligned = abs(el.bbox[0]-end[0]) <= size*1.2
+            regular = (abs(gap-normal[0]) <= .25*size and
+                       abs(el.bbox[1]-end[1]-normal[1]) <= .35*size if normal else
+                       gap <= .8*size+.001 and fill >= .8 and abs(el.bbox[0]-end[0]) <= size*.5)
+            ruby_tail = (prev.metadata.get('ruby') and not done and aligned and gap<=.55*size and
+                         re.match(r'^[ぁ-ヺ一-龥]+$', el.content) and el.metadata.get('role') not in
+                         ('title','header','footer','label','caption'))
+            special = wrapped or quote_continuation or underline_continuation or grammar_continuation or ruby_tail
+            hard_break = (el.metadata.get('paragraph_start')
+                or prev.metadata.get('_nonbody')
+                or (el.metadata.get('_nonbody') and not ruby_tail) or LIST.match(el.content)
+                or VOICE.match(el.content) or blocked or gap < -.3*size
+                or (normal and gap >= normal[0]+max(.45*size,.5*normal[0]))
+                or prev.metadata['_flow'][4:] != el.metadata['_flow'][4:])
+            hanging = LIST.match(a.content) and 0 <= el.bbox[0]-end[0] <= size*1.6
+            if done:
+                allow = (regular and fill >= .6 and a.metadata['prose_layout'] and
+                         el.metadata['prose_layout'] and not prev.metadata.get('_nonbody')
+                         and len(prev.content.strip()) >= 6 and style==el.metadata['_flow']
+                         and not (len(prev.content.strip())*size < (end[2]-end[0])*.45))
+            else:
+                allow = special or (not prev.metadata.get('_nonbody') and
+                    (gap<=.55*size or regular or continued_wide_line(a,el,end,gap,size)))
+            if not special and prev.content.rstrip().endswith((')', '）', '】', '》', '」', '』')):
+                allow = False
+            if (not hard_break and allow and (compatible(a,el) or wrapped)
+                    and single_line(el) and not a.metadata.get('line_regions')
+                    and (aligned or wrapped or hanging) and avoids_artwork(a,el)):
+                merged = _connect(a,el)
                 merged.metadata['last_line_bbox'] = list(el.bbox)
                 result[-1] = merged
+                groups[-1].append(el)
                 continue
         if _text(el) and single_line(el):
             el.metadata['line_regions'] = []
         result.append(el)
-    for el in result:
-        if el.metadata.get('member_ids'):
-            signature = hashlib.sha256(el.content.encode()).hexdigest()[:10]
-            el.element_id += '_paragraph_' + signature
-    return result
+        groups.append([el])
+    output = []
+    for group in sorted(groups,key=lambda g:positions[g[0].element_id]):
+        cancel()
+        first = group[0]
+        if not _text(first):
+            output.append(first)
+            continue
+        identity = [(e.element_id,e.content) for e in group]
+        gid = first.element_id+'_'+hashlib.sha256(repr(identity).encode()).hexdigest()[:16]
+        chunks = list(_chunks(group,target))
+        for i,chunk in enumerate(chunks):
+            el = chunk[0]
+            for part in chunk[1:]:
+                el = _connect(el,part)
+            m = el.metadata
+            if m.get('member_ids'):
+                el.element_id += '_paragraph_' + hashlib.sha256(el.content.encode()).hexdigest()[:10]
+            if first.metadata.get('prose_layout') or len(group)>1:
+                lines = [line for part in chunk for line in part.content.splitlines()]
+                reason = ('list_continuation' if LIST.match(first.content) else
+                          'dialogue_continuation' if VOICE.match(first.content) else
+                          'learned_line_spacing' if len(group)>1 and m['_flow'] in learned else
+                          'wrapped_sentence' if len(group)>1 else 'source_block')
+                m.setdefault('member_ids',[el.element_id])
+                m['ruby_count'] = len(m.get('ruby',[]))
+                m.setdefault('layout_members',[list(el.bbox)])
+                m.update(paragraph_group_id=gid, paragraph_chunk_index=i, paragraph_chunk_count=len(chunks),
+                         source_lines=lines,source_line_count=len(lines),column_id=m.get('column_id'),
+                         paragraph_grouping_reason=reason, joint_paragraph_layout=len(lines)>1,
+                         prose_layout=first.metadata['prose_layout'])
+            output.append(el)
+    for i,e in enumerate(output):
+        e.index = offset+i
+    return output
