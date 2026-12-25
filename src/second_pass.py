@@ -14,7 +14,7 @@ from pathlib import Path
 
 from src.models import ElementType
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 OPTIONS = {
     'num_ctx': 8192, 'num_predict': 4096, 'temperature': 0.7,
     'top_p': 0.6, 'top_k': 20, 'repeat_penalty': 1.05, 'seed': 20251225,
@@ -27,6 +27,16 @@ RULES = (
     'breaks, placeholders, and emphasis. Do not add explanations, examples, or facts.'
 )
 MAX_SOURCE_CHARS = 1200
+NAME_CATEGORIES = ('person', 'place', 'organization', 'name')
+
+
+def _is_required(entry):
+    # Only designated terms carry force: approved/rulebook entries and
+    # proposed names/places. Reference proposals must not re-enter through
+    # the second pass after being demoted in the glossary.
+    return entry.get('application_mode') == 'required' or (
+        entry.get('status') == 'proposed'
+        and entry.get('category') in NAME_CATEGORIES)
 
 
 def write_json_atomic(path, data):
@@ -40,7 +50,7 @@ def write_json_atomic(path, data):
 def build_prompt(source, glossary_entries):
     tasks = [RULES]
     terms = '; '.join(f"{e['source']} => {e['target']}" for e in glossary_entries
-                      if e.get('source') and e['source'] in source)
+                      if _is_required(e) and e.get('source') and e['source'] in source)
     if terms:
         tasks.append(f'Use these terminology mappings exactly: {terms}.')
     numbered = '\n'.join(f'{i}. {t}' for i, t in enumerate(tasks, 1))
@@ -73,7 +83,7 @@ def diff_signals(source, first, second, glossary_entries):
     if _numbers(first) != _numbers(second):
         signals.append('숫자·주사위 차이')
     for e in glossary_entries:
-        if e.get('source') and e['source'] in source:
+        if _is_required(e) and e.get('source') and e['source'] in source:
             in_first = e['target'] in (first or '')
             in_second = e['target'] in (second or '')
             if in_first != in_second:
@@ -187,3 +197,155 @@ def run_shadow(elements, translations, folder, model, glossary_entries, cancel, 
     write_json_atomic(folder / 'second_pass_shadow.json', result)
     log(f"[정보] 2차 대조 번역(그림자) 완료: 단위 {len(records)}개 · 차이 후보 {candidates}개 · 실패 {failures}개")
     return result
+
+
+JUDGE_PROMPT_VERSION = 2
+
+def correction_valid(source, corrected, first, glossary_entries):
+    """Deterministic gate for auto-applying a judged correction."""
+    reasons = []
+    text = (corrected or '').strip()
+    if not text:
+        return ['수정안 비어 있음']
+    if text == (first or '').strip():
+        reasons.append('현재 최종본과 동일')
+    ratio = len(text) / max(1, len(source or ''))
+    if not 0.3 <= ratio <= 2.5:
+        reasons.append(f'길이 비율 이상 ({ratio:.2f})')
+    if _numbers(source) != _numbers(text):
+        reasons.append('숫자·주사위 불일치')
+    if re.search(r'[぀-ヿ㐀-鿿]', text):
+        reasons.append('일본어·한자 잔존')
+    for e in glossary_entries:
+        required = _is_required(e)
+        if required and e.get('source') and e['source'] in source and e['target'] not in text:
+            reasons.append(f"강제 용어 표기 누락: {e['source']} => {e['target']}")
+    if (first or '').count('\n') != text.count('\n'):
+        reasons.append('줄 수 변경')
+    return reasons
+
+
+def build_judge_prompt(record, glossary_entries):
+    terms = '; '.join(f"{e['source']} => {e['target']}" for e in glossary_entries
+                      if _is_required(e) and e.get('source') and e['source'] in record['source'])
+    return (
+        'You judge two Korean translations of the same source text. '
+        'Compare both against the source only.\n'
+        'Rules: do not add facts not in the source; preserve numbers, dice, '
+        'proper-name spellings, negation, conditions; narration in plain '
+        'written style (~다), dialogue keeps its speech level.\n'
+        + (f'Terminology (must use exactly): {terms}\n' if terms else '')
+        + f"Difference signals: {', '.join(record['signals'])}\n\n"
+        f"[Source]\n{record['source']}\n\n"
+        f"[Translation A - current final]\n{record['first']}\n\n"
+        f"[Translation B - independent]\n{record['second']}\n\n"
+        'Reply with JSON only: {"verdict": "keep|replace|rewrite|unsure", '
+        '"corrected": "final Korean text when verdict is replace or rewrite, '
+        'polished by you, never a verbatim copy of B if its speech level is wrong", '
+        '"reason": "one short line in Korean"}'
+    )
+
+
+def _judge_signature(record, model):
+    payload = json.dumps({
+        'source': record['source'], 'first': record['first'],
+        'second': record['second'], 'model': model,
+        'prompt_version': JUDGE_PROMPT_VERSION,
+    }, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
+def run_adjudication(result, translations, folder, judge_model, glossary_entries,
+                     cancel, log, translator_factory=None):
+    """Judge shadow candidates and apply validated corrections to translations.
+
+    Mutates `translations` only for corrections passing correction_valid.
+    Returns summary counts. Failures leave translations untouched.
+    """
+    summary = {'candidates': 0, 'applied': 0, 'kept': 0, 'exceptions': 0, 'skipped': False}
+    if not result or not judge_model:
+        return summary
+    records = [r for r in result.get('records', []) if r.get('signals') and r.get('second')]
+    summary['candidates'] = len(records)
+    if not records:
+        return summary
+    if len(records) > max(1, int(result.get('units', 0) * 0.4)):
+        summary['skipped'] = True
+        log(f"[WARN] 2차 대조 후보가 단위의 40%를 넘어 판정을 건너뜁니다: {len(records)}건")
+        return summary
+    folder = Path(folder)
+    cache_path = folder / 'second_pass_judge_cache.json'
+    try:
+        cache = json.loads(cache_path.read_text(encoding='utf-8')) if cache_path.exists() else {}
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    if translator_factory is None:
+        from src.translator import OllamaTranslator
+        translator_factory = lambda: OllamaTranslator(
+            model=judge_model,
+            options={'num_ctx': 8192, 'num_predict': 2048, 'temperature': 0},
+            output_format='json', think=False)
+    judge = translator_factory()
+    judge.keep_alive = '10m'
+    if hasattr(judge, 'cancel_check'):
+        judge.cancel_check = cancel
+    try:
+        for record in records:
+            cancel()
+            signature = _judge_signature(record, judge_model)
+            verdict = cache.get(signature)
+            if not isinstance(verdict, dict):
+                verdict = None
+                for _ in range(2):
+                    try:
+                        raw = judge.translate(build_judge_prompt(record, glossary_entries))
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict) and parsed.get('verdict') in (
+                                'keep', 'replace', 'rewrite', 'unsure'):
+                            verdict = parsed
+                            break
+                    except Exception as exc:
+                        if type(exc).__name__ == 'TranslationCancelled':
+                            raise
+                        verdict = None
+                if verdict is None:
+                    verdict = {'verdict': 'unsure', 'corrected': '', 'reason': '판정 응답 파싱 실패'}
+                cache[signature] = verdict
+                write_json_atomic(cache_path, cache)
+            record['judgment'] = verdict
+            if verdict['verdict'] == 'keep':
+                summary['kept'] += 1
+                record['applied'] = False
+                continue
+            if verdict['verdict'] == 'unsure':
+                summary['exceptions'] += 1
+                record['applied'] = False
+                continue
+            corrected = (verdict.get('corrected') or '').strip()
+            problems = correction_valid(record['source'], corrected,
+                                        record['first'], glossary_entries)
+            ids = record['element_ids']
+            parts = corrected.split('\n')
+            if len(ids) > 1 and len(parts) != len(ids):
+                problems.append('문단 그룹 수정안을 영역별로 나눌 수 없음')
+            if problems:
+                summary['exceptions'] += 1
+                record['applied'] = False
+                record['validation_problems'] = problems
+                continue
+            for element_id, part in zip(ids, parts):
+                translations[element_id] = part
+            summary['applied'] += 1
+            record['applied'] = True
+    finally:
+        try:
+            judge.keep_alive = 0
+        except Exception:
+            pass
+    result['adjudication'] = summary
+    write_json_atomic(folder / 'second_pass_shadow.json', result)
+    log(f"[정보] 2차 대조 판정 완료: 후보 {summary['candidates']}건 · "
+        f"적용 {summary['applied']}건 · 유지 {summary['kept']}건 · 예외 {summary['exceptions']}건")
+    return summary

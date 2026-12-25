@@ -68,7 +68,7 @@ class TranslationEngine:
 
     def __init__(self, ollama_model=None, glossary_scenario=None, glossary_path=None,
                  glossary_name=None, glossary_dir=None, glossary_model=None, auto_glossary=True, rulebook_path=None,
-                 source_review=False, review_model=None, source_language='auto', target_language='ko', second_pass_model=None):
+                 source_review=False, review_model=None, source_language='auto', target_language='ko', second_pass_model=None, second_pass_apply=False):
         if source_language not in ('auto','ja','ko','en') or target_language not in ('ja','ko','en'):
             raise ValueError('지원하지 않는 입력·출력 언어입니다.')
         self.source_language,self.target_language=source_language,target_language
@@ -91,6 +91,7 @@ class TranslationEngine:
         self.glossary_model = glossary_model or cfg.get("glossary_model", self.translator.model)
         self.source_review_enabled = source_review
         self.second_pass_model = second_pass_model or cfg.get('second_pass_model') or ''
+        self.second_pass_apply = bool(second_pass_apply or cfg.get('second_pass_apply'))
         self.source_reviewer = OllamaTranslator(model=review_model or cfg.get('review_model', self.glossary_model),
             options={'num_ctx': 8192, 'num_predict': 2048, 'temperature': 0},
             output_format='json', think=False, max_seconds=180, max_chars=16000)
@@ -1758,9 +1759,19 @@ class TranslationEngine:
                 raw_translations.update(final_texts)
             if self.second_pass_model and self.target_language == 'ko':
                 try:
-                    from src.second_pass import run_shadow
-                    run_shadow(elements, final_texts, target, self.second_pass_model,
+                    from src.second_pass import run_shadow, run_adjudication
+                    shadow = run_shadow(elements, final_texts, target, self.second_pass_model,
                                self.glossary_data.get('glossary', []), self._check_cancel, log)
+                    if self.second_pass_apply and shadow:
+                        before = dict(final_texts)
+                        run_adjudication(shadow, final_texts, target,
+                                         self.source_reviewer.model,
+                                         self.glossary_data.get('glossary', []),
+                                         self._check_cancel, log)
+                        for key, value in final_texts.items():
+                            if value != before[key]:
+                                stage2_reasons.setdefault(key, []).append('2차 대조 판정 교정')
+                                raw_translations[key] = value
                 except TranslationCancelled:
                     raise
                 except Exception as exc:

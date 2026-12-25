@@ -94,3 +94,69 @@ class SecondPassTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AdjudicationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _result(self, first='그는 자기소개를 했다.', second='두 남자의 대화가 들린다.'):
+        return {'units': 10, 'records': [{
+            'element_ids': ['e1'], 'source': '二人の男の会話が聞こえる。',
+            'first': first, 'second': second, 'signals': ['유사도 낮음']}]}
+
+    def _judge(self, payload):
+        class Judge:
+            keep_alive = None
+            def translate(self, prompt):
+                return payload
+        return lambda: Judge()
+
+    def test_replace_applies_validated_correction(self):
+        import json as _json
+        from src.second_pass import run_adjudication
+        translations = {'e1': '그는 자기소개를 했다.'}
+        summary = run_adjudication(
+            self._result(), translations, self.folder, 'qwen3:14b', [],
+            lambda: None, lambda m: None,
+            translator_factory=self._judge(_json.dumps(
+                {'verdict': 'replace', 'corrected': '두 남자의 대화가 들린다.',
+                 'reason': '원문에 없는 자기소개'})))
+        self.assertEqual(summary['applied'], 1)
+        self.assertEqual(translations['e1'], '두 남자의 대화가 들린다.')
+
+    def test_keep_and_invalid_correction_do_not_apply(self):
+        import json as _json
+        from src.second_pass import run_adjudication
+        translations = {'e1': '그는 자기소개를 했다.'}
+        summary = run_adjudication(
+            self._result(), translations, self.folder, 'qwen3:14b', [],
+            lambda: None, lambda m: None,
+            translator_factory=self._judge(_json.dumps(
+                {'verdict': 'keep', 'corrected': '', 'reason': '최종본이 맞음'})))
+        self.assertEqual(summary['kept'], 1)
+        self.assertEqual(translations['e1'], '그는 자기소개를 했다.')
+        (self.folder / 'second_pass_judge_cache.json').unlink()
+        summary = run_adjudication(
+            self._result(), translations, self.folder, 'qwen3:14b', [],
+            lambda: None, lambda m: None,
+            translator_factory=self._judge(_json.dumps(
+                {'verdict': 'rewrite', 'corrected': '会話が聞こえる。',
+                 'reason': '수정'})))
+        self.assertEqual(summary['exceptions'], 1)
+        self.assertEqual(translations['e1'], '그는 자기소개를 했다.')
+
+    def test_too_many_candidates_skips(self):
+        from src.second_pass import run_adjudication
+        result = self._result()
+        result['units'] = 2
+        result['records'] = result['records'] * 2
+        summary = run_adjudication(
+            result, {'e1': 'x'}, self.folder, 'qwen3:14b', [],
+            lambda: None, lambda m: None,
+            translator_factory=self._judge('{}'))
+        self.assertTrue(summary['skipped'])
