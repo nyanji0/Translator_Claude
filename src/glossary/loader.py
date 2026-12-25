@@ -57,6 +57,13 @@ def normalize_glossary(data, series_name=""):
         mode = raw.get('application_mode', 'required')
         if mode not in ('required', 'reference'):
             raise ValueError('application_mode는 required 또는 reference여야 합니다.')
+        # Auto-extracted proposals must not carry the same force as terms the
+        # user designated. Names/places stay required so their reading/meaning
+        # based spelling is fixed even when review is skimmed; other proposed
+        # entries are reference-only until approved in the review window.
+        if status == 'proposed' and entry['category'] not in (
+                'person', 'place', 'organization', 'name'):
+            mode = 'reference'
         entry['application_mode'] = mode
         for key in ('scope_include', 'scope_exclude'):
             value = raw.get(key, '')

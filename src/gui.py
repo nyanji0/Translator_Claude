@@ -862,7 +862,8 @@ class TRPGTransApp(ctk.CTk):
                 glossary_dir=self.glossary_save_dir_var.get(),
                 rulebook_path=self.rulebook_path,
                 glossary_path=self._selected_glossary_path(),
-                glossary_name=self.glossary_name_entry.get().strip() or None)
+                glossary_name=self.glossary_name_entry.get().strip() or None,
+                second_pass_model=load_app_settings().get('second_pass_model') or None)
             self.engine.parser.image_analysis_settings=dict(self.run_settings)
             write_json_atomic(destination/'run_preflight.json',{'status':'ready','models':plan,'automatic_adjustments':adjustments})
         except Exception as exc:

@@ -36,6 +36,7 @@ class OllamaTranslator:
     ):
         self.options = dict(options or {})
         self.output_format, self.think = output_format, think
+        self.keep_alive = None
         self.max_seconds, self.max_chars = max_seconds, max_chars
         self.cancel_check = None
         self.last_response = ""
@@ -164,6 +165,8 @@ class OllamaTranslator:
             payload['format'] = self.output_format
         if self.think is not None:
             payload['think'] = self.think
+        if getattr(self, 'keep_alive', None) is not None:
+            payload['keep_alive'] = self.keep_alive
         started = time.monotonic()
         self.last_response = ""
         self.last_metrics = {}

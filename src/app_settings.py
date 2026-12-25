@@ -27,7 +27,7 @@ def validate_settings(data):
     hidden = data.get('hidden_models', [])
     if not isinstance(hidden, list) or any(not isinstance(x, str) for x in hidden):
         raise ValueError('설정 hidden_models는 모델 이름 목록이어야 합니다.')
-    for key in ('glossary_save_dir', 'default_rulebook', 'output_directory'):
+    for key in ('glossary_save_dir', 'default_rulebook', 'output_directory', 'second_pass_model'):
         if key in data and not isinstance(data[key], str):
             raise ValueError(f'설정 {key}는 경로 문자열이어야 합니다.')
     if data.get('default_output_format', 'pdf') not in ('pdf', 'txt', 'docx'):

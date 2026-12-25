@@ -68,7 +68,7 @@ class TranslationEngine:
 
     def __init__(self, ollama_model=None, glossary_scenario=None, glossary_path=None,
                  glossary_name=None, glossary_dir=None, glossary_model=None, auto_glossary=True, rulebook_path=None,
-                 source_review=False, review_model=None, source_language='auto', target_language='ko'):
+                 source_review=False, review_model=None, source_language='auto', target_language='ko', second_pass_model=None):
         if source_language not in ('auto','ja','ko','en') or target_language not in ('ja','ko','en'):
             raise ValueError('지원하지 않는 입력·출력 언어입니다.')
         self.source_language,self.target_language=source_language,target_language
@@ -90,6 +90,7 @@ class TranslationEngine:
             self.translator.options.update(temperature=0, stop=['<|plamo:tag|>', '<|plamo:bos|>'])
         self.glossary_model = glossary_model or cfg.get("glossary_model", self.translator.model)
         self.source_review_enabled = source_review
+        self.second_pass_model = second_pass_model or cfg.get('second_pass_model') or ''
         self.source_reviewer = OllamaTranslator(model=review_model or cfg.get('review_model', self.glossary_model),
             options={'num_ctx': 8192, 'num_predict': 2048, 'temperature': 0},
             output_format='json', think=False, max_seconds=180, max_chars=16000)
@@ -1755,6 +1756,15 @@ class TranslationEngine:
                     if value != raw_translations[key]:
                         stage2_reasons.setdefault(key, []).append('최종 표기·표현 검사 후 의미 보존 교정')
                 raw_translations.update(final_texts)
+            if self.second_pass_model and self.target_language == 'ko':
+                try:
+                    from src.second_pass import run_shadow
+                    run_shadow(elements, final_texts, target, self.second_pass_model,
+                               self.glossary_data.get('glossary', []), self._check_cancel, log)
+                except TranslationCancelled:
+                    raise
+                except Exception as exc:
+                    log(f'[WARN] 2차 대조 번역(그림자)을 건너뜁니다: {type(exc).__name__}: {exc}')
             stage2_translations = dict(raw_translations)
             write_json_atomic(target / 'translation_stage2.json', {
                 'signature': signature, 'stage': 2,

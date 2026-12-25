@@ -29,3 +29,7 @@ ui_settings.json
 # 기타
 %SystemDrive%/
 patch.js
+
+# Translation model benchmark results
+benchmarks/translation_model_ab/results/
+benchmarks/translation_model_ab/real_cases.json

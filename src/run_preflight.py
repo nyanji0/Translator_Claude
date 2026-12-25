@@ -7,7 +7,7 @@ from src.plamo import is_plamo
 def instruction_model(name):
     value=name.lower()
     return not (is_plamo(name) or 'translategemma' in value or
-                any(x in value for x in ('embed','rerank','-vl','vision','llava')))
+                any(x in value for x in ('embed','rerank','-vl','vision','llava','hy-mt','index-translate')))
 
 
 def plan_models(installed, requested, automatic=True, needs_glossary=True, needs_image=False):
