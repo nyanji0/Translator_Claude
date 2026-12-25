@@ -1771,6 +1771,7 @@ class TranslationEngine:
                     if value != raw_translations[key]:
                         stage2_reasons.setdefault(key, []).append('최종 표기·표현 검사 후 의미 보존 교정')
                 raw_translations.update(final_texts)
+            shadow_records = []
             if self.second_pass_model and self.target_language == 'ko':
                 try:
                     from src.second_pass import run_shadow, run_adjudication
@@ -1799,10 +1800,21 @@ class TranslationEngine:
                              'reasons': stage2_reasons.get(key, [])}
                             for key, value in stage2_translations.items() if value != draft_translations[key]],
                 'issues': review_issues + initial_layout_issues})
+            if 'shadow' in locals() and shadow:
+                shadow_records = shadow.get('records', [])
             semantic_issues = list(review_issues)
             from src.translation_guard import adjacent_duplicate_issues
             for issue in adjacent_duplicate_issues(elements, raw_translations):
                 if issue not in semantic_issues:semantic_issues.append(issue)
+            if semantic_issues:
+                from src.review_triage import triage_issues
+                triaged, folded = triage_issues(semantic_issues, shadow_records)
+                write_json_atomic(target / 'review_triage.json',
+                                  {'kept': len(triaged), 'folded': folded})
+                if folded:
+                    log(f'[정보] 검수 후보 정리: {len(semantic_issues)}건 중 {len(folded)}건 접음 '
+                        f'(원본은 source_review.json, 접은 내역은 review_triage.json)')
+                semantic_issues = triaged
             from src.source_review import reviewer_identity, merge_review_results
             reviewed_reviewer = reviewer_identity(self.source_reviewer) if self.source_review_enabled else None
             layout_issues = initial_layout_issues
