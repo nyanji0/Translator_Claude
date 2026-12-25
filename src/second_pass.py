@@ -34,9 +34,12 @@ def _is_required(entry):
     # Only designated terms carry force: approved/rulebook entries and
     # proposed names/places. Reference proposals must not re-enter through
     # the second pass after being demoted in the glossary.
-    return entry.get('application_mode') == 'required' or (
-        entry.get('status') == 'proposed'
-        and entry.get('category') in NAME_CATEGORIES)
+    mode = entry.get('application_mode')
+    if mode:
+        return mode == 'required'
+    if entry.get('status') == 'proposed':
+        return entry.get('category') in NAME_CATEGORIES
+    return True
 
 
 def write_json_atomic(path, data):

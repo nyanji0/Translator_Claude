@@ -232,6 +232,20 @@ class TranslationEngine:
         if self.glossary_data != before_mixed:
             self.glossary_path = save_document(target / 'glossary_review.json', self.glossary_data)
             self.glossary_review_required = getattr(self, 'glossary_review_required', False) or bool(preflight(self.glossary_data))
+        if check_missing and self.glossary_mode != 'selected' and self.second_pass_model:
+            from src.glossary.audit import audit_glossary
+            from src.second_pass import OPTIONS as SECOND_PASS_OPTIONS
+            audit_path = target / 'glossary_audit.json'
+            audit_records = json.loads(audit_path.read_text(encoding='utf-8')) if audit_path.exists() else {}
+            auditor = OllamaTranslator(model=self.second_pass_model, options=dict(SECOND_PASS_OPTIONS))
+            auditor.keep_alive = '10m'
+            before_audit = self.glossary_data
+            self.glossary_data = audit_glossary(self.glossary_data, extracted_text,
+                auditor, self._check_cancel, log, audit_records)
+            write_json_atomic(audit_path, audit_records)
+            if self.glossary_data != before_audit:
+                self.glossary_path = save_document(target / 'glossary_review.json', self.glossary_data)
+                self.glossary_review_required = True
         self.glossary_manager.document = self.glossary_data
         local_document = self.glossary_data
         input_issues = preflight(local_document)
