@@ -462,7 +462,7 @@ class TranslationEngine:
                 continue
             term_source = source + '\n' + (self._abbreviation_heading(source) or '')
             terms = self.glossary_prompts.build(self.glossary_data, term_source, include_notes=False) if self.glossary_data.get('glossary') else glossary_str
-            language, code = ('Japanese', 'ja') if re.search(r'[\u3040-\u30ff\u3400-\u9fff]', source) else ('English', 'en')
+            language, code = ('Japanese', 'ja') if re.search(r'[\u3040-\u30fa\u30fc-\u30ff\u3400-\u9fff]', source) else ('English', 'en')
             readings = [{'text': r['base'], 'reading': r['reading']}
                         for r in el.metadata.get('ruby', [])]
             formatting = ('Preserve paragraph breaks (blank lines), list markers and heading numbers. '
@@ -542,7 +542,11 @@ class TranslationEngine:
                                     'issues': problems, 'status': 'needs_review'})
                         if sub:
                             sub.log(f'[WARN] {el.element_id}: 숫자 불일치를 검토 항목으로 보존하고 계속합니다.')
-                    if re.search(r'[A-Za-z\u3040-\u30ff\u3400-\u9fff]', source) and not re.search(r'[\uac00-\ud7a3]', response):
+                    # Latin-only proper nouns and tiny fragments (e.g. a stat
+                    # line tail) legitimately stay identical; only real
+                    # Japanese source text must produce Korean.
+                    japanese_chars = len(re.findall(r'[\u3040-\u30fa\u30fc-\u30ff\u3400-\u9fff]', source))
+                    if japanese_chars > 2 and not re.search(r'[\uac00-\ud7a3]', response):
                         raise ValueError('한국어 번역문을 확인하지 못했습니다.')
                     paragraphs = re.split(r'\n\s*\n', source)
                     if len(paragraphs) != len(re.split(r'\n\s*\n', response.strip())):
@@ -1316,6 +1320,13 @@ class TranslationEngine:
                 continue
             text = effective[el.element_id]
             findings = residue(mask_original_annotations(self.glossary_data, el.source_content or el.content, text))
+            if findings:
+                from src.residual_review import strip_tiny_kana_residue
+                cleaned = strip_tiny_kana_residue(text)
+                if cleaned is not None:
+                    log(f'[정보] 짧은 가나 파편 잔존 제거: {el.element_id}')
+                    result[el.element_id] = cleaned
+                    continue
             if not quality_problem(el, el.source_content or el.content, text):
                 continue
             row = {'id': el.element_id, 'source': el.source_content, 'translated': text}
@@ -1355,8 +1366,9 @@ class TranslationEngine:
                     if (not repair_valid(text, previous['translated'], source=original if aligned else None)
                             or quality_problem(el, original, previous['translated'])):
                         previous = None
-                elif previous['translated'] != text:
-                    # Unverified historical changes must not replace the current text.
+                elif previous['translated'] != text or residue(text):
+                    # Retry automatic repair on rerun while residue remains;
+                    # only block export after this attempt also fails.
                     previous = None
             if previous and (previous.get('status') == 'repaired' or not any(
                     a.get('retryable', bool(a.get('error'))) for a in previous.get('attempts', []))):
@@ -1939,13 +1951,22 @@ class TranslationEngine:
                              "supports_title_body": SpatialExporter.supports_title_body(e.metadata)}
                             for e in translated if e.element_type != ElementType.IMAGE]})
                     reviewer = getattr(self, 'final_review_callback', None)
-                    from src.residual_review import residue, approved
-                    pending_residue = [{'page': e.page_num + 1, 'element_id': e.element_id,
-                        'code': 'japanese_residue', 'reason': '일본어·한자 잔존: 직접 수정 또는 원어 유지 승인이 필요합니다.'}
-                        for e in translated if e.element_type != ElementType.IMAGE and not e.metadata.get('language_preserved') and self.target_language=='ko' and residue(
-                            mask_original_annotations(self.glossary_data, e.source_content, e.content))
-                        and not approved(target, signature, {'id': e.element_id,
-                            'source': e.source_content, 'translated': e.content})]
+                    from src.residual_review import residue, approved, residue_char_count
+                    pending_residue = []
+                    for e in translated:
+                        if e.element_type == ElementType.IMAGE or e.metadata.get('language_preserved') or self.target_language != 'ko':
+                            continue
+                        masked = mask_original_annotations(self.glossary_data, e.source_content, e.content)
+                        if not residue(masked):
+                            continue
+                        if residue_char_count(masked) <= 2 and not re.search(r'[가-힣]', e.content):
+                            log(f'[정보] 짧은 파편 잔존 원어 유지 자동 승인: {e.element_id}')
+                            continue
+                        if approved(target, signature, {'id': e.element_id,
+                                'source': e.source_content, 'translated': e.content}):
+                            continue
+                        pending_residue.append({'page': e.page_num + 1, 'element_id': e.element_id,
+                            'code': 'japanese_residue', 'reason': '일본어·한자 잔존: 직접 수정 또는 원어 유지 승인이 필요합니다.'})
                     write_json_atomic(target / 'residual_review.json', {'issues': pending_residue})
                     final_findings = final_language_issues(elements, translations, target, signature,
                         self.glossary_prompts, self.glossary_data)

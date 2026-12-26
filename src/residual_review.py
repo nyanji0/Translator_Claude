@@ -52,6 +52,38 @@ def residue(text):
     return {'kana': kana, 'han': han} if kana or han else {}
 
 
+def residue_char_count(text):
+    return sum(len(term) for values in residue(text).values() for term in values)
+
+
+def strip_tiny_kana_residue(text, limit=2):
+    """Remove a <=limit-char kana tail fragment (block-boundary split word).
+
+    Applies when the rest is Korean prose, or when the element is only a
+    truncated stat label plus a value (e.g. 'ン：4' -> '4'): the kana is
+    dropped and the meaningful remainder kept instead of printing kana.
+    Returns cleaned text or None."""
+    findings = residue(text)
+    kana = findings.get('kana', [])
+    if not kana or findings.get('han') or sum(len(k) for k in kana) > limit:
+        return None
+    # Only a fragment at a text boundary (split word tail/head), never
+    # kana embedded inside a sentence.
+    stripped = text.strip()
+    kana_re = r'[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fd-\u30ff]+'
+    if not (re.match(kana_re, stripped) or re.search(kana_re + r'[\s.!?。]*$', stripped)):
+        return None
+    cleaned = re.sub(kana_re, '', text)
+    cleaned = re.sub(r' {2,}', ' ', cleaned).strip()
+    # Drop orphan separators left by the removed label tail ('：4' -> '4').
+    cleaned = cleaned.strip(' :：・·')
+    if not cleaned or residue(cleaned):
+        return None
+    if not re.search(r'[가-힣]', cleaned) and not re.search(r'[0-9A-Za-z]', cleaned):
+        return None
+    return cleaned
+
+
 def approval_key(signature, region):
     return hashlib.sha256(json.dumps([signature, region['id'], region['source'],
         region['translated']], ensure_ascii=False).encode()).hexdigest()

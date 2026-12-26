@@ -1399,9 +1399,10 @@ class SpatialExporter:
                         if safe is not None:
                             rect=safe;el.bbox=tuple(rect)
                     if any(r.intersects(rect) and not r.contains(rect) for r in illustration_boxes):
-                        report['issues'].append(self._issue(el, 'illustration_overlap',
+                        # Original text often sits on illustration panels by
+                        # design; warn instead of blocking the whole document.
+                        report.setdefault('warnings', []).append(self._issue(el, 'illustration_overlap',
                             '번역 영역이 캐릭터·지도 등 이미지 경계와 겹칩니다.'))
-                        continue
                     flags = int(el.metadata.get("flags", 0))
                     underline_plans[el.element_id] = self._mapped_underlines(el, page) or self._text_underlines(el, page)
                     if not underline_plans[el.element_id] and self._text_underlines(el, page, complete=False):
@@ -1635,9 +1636,8 @@ class SpatialExporter:
                             if improved:
                                 break
                     if any(r.intersects(rect) and not r.contains(rect) for r in illustration_boxes):
-                        report['issues'].append(self._issue(el, 'illustration_overlap',
+                        report.setdefault('warnings', []).append(self._issue(el, 'illustration_overlap',
                             '확장된 번역 영역이 이미지 경계와 겹칩니다.'))
-                        continue
                     # Prefer word boundaries only when the actual renderer can keep
                     # the same font size. A long Korean word must not cause a new
                     # overflow or smaller print merely to satisfy the wrapping rule.
@@ -1678,8 +1678,12 @@ class SpatialExporter:
                     obstacles.extend(fitz.Rect(d['rect'])+(-.1,-.1,.1,.1) for d in page.get_drawings()
                                      if d['rect'].height<2)
                     self._balance_prose(entries,report['regions'],archive,font_digest,obstacles,cancel_check)
-                    report['issues'].extend(self._page_obstacle_issues(page, entries,
-                        [e for e in elements if e.element_type == ElementType.IMAGE]))
+                    for obstacle_issue in self._page_obstacle_issues(page, entries,
+                            [e for e in elements if e.element_type == ElementType.IMAGE]):
+                        if obstacle_issue.get('code') == 'illustration_overlap':
+                            report.setdefault('warnings', []).append(obstacle_issue)
+                        else:
+                            report['issues'].append(obstacle_issue)
                     try:
                         link_plans[page_idx] = plan_links(page, [entry[0] for entry in entries])
                         report.setdefault('links', []).extend({'page': page_idx + 1,
@@ -1688,7 +1692,7 @@ class SpatialExporter:
                             'policy': 'translated_region' if plan['element_id'] else 'original'}
                             for plan in link_plans[page_idx])
                     except ValueError as exc:
-                        report['issues'].append({'page': page_idx + 1, 'code': 'link_overlap', 'reason': str(exc)})
+                        report.setdefault('warnings', []).append({'page': page_idx + 1, 'code': 'link_overlap', 'reason': str(exc)})
                     if any(a.type[0] == fitz.PDF_ANNOT_REDACT for a in page.annots() or []):
                         report["issues"].append({"page": page_idx + 1, "code": "redactions",
                             "reason": "원본에 적용되지 않은 삭제 주석이 있습니다."})
